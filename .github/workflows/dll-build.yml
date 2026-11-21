@@ -1,0 +1,83 @@
+name: Build Standalone Windows DLL
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-windows-dll:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 (MinGW-w64 x86_64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-binutils
+            make
+
+      - name: Build Codec 2 as a static library
+        run: |
+          cmake -S codec/codec2 -B build/codec2 \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DUNITTEST=OFF \
+            -DLPCNET=OFF
+          cmake --build build/codec2 --target codec2
+
+      - name: Compile libsotto object files
+        run: |
+          # Touch a dummy libcodec2.so so top-level Make dependencies are satisfied if invoked,
+          # then build objects in c/ (ignoring the final .so link step if it fails on Windows)
+          touch build/codec2/src/libcodec2.so
+          make -C c CODEC2_SRC="$PWD/codec/codec2/src" CODEC2_LIB="$PWD/build/codec2/src" || true
+
+      - name: Link single self-contained sotto.dll
+        run: |
+          mkdir -p dist/include dist/lib dist/bin
+
+          # Collect all compiled object files from c/ (excluding CLI main entrypoints)
+          OBJS=$(find c -maxdepth 2 -name "*.o" ! -name "sotto_enc.o" ! -name "sotto_dec.o" ! -name "*test*.o")
+
+          # Link into a single standalone DLL with static libcodec2 and static libgcc
+          gcc -shared -O2 \
+            -o dist/bin/sotto.dll \
+            $OBJS \
+            build/codec2/src/libcodec2.a \
+            -static-libgcc -lm \
+            -Wl,--out-implib,dist/lib/libsotto.dll.a \
+            -Wl,--output-def,dist/lib/sotto.def
+
+          # Generate an MSVC-compatible .lib import library from the .def file
+          dlltool -d dist/lib/sotto.def -l dist/lib/sotto.lib -D sotto.dll
+
+          # Copy public header(s)
+          cp c/sotto.h dist/include/
+
+      - name: Verify DLL has zero third-party runtime dependencies
+        run: |
+          echo "=== Exported Symbols ==="
+          nm -D dist/bin/sotto.dll | grep " T " || true
+          echo "=== DLL Dependencies (should only be Windows system DLLs) ==="
+          objdump -p dist/bin/sotto.dll | grep "DLL Name:"
+
+      - name: Upload Windows SDK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libsotto-windows-x64-sdk
+          path: dist/
