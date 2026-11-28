@@ -116,7 +116,7 @@ int main(int argc, char **argv) {
   if (cfull) {
     sotto_lr_enc_end(lr);
     while (sotto_lr_enc_pop(lr, out)) fwrite(out, 1, 6, fo);
-  } else if (slim_coder_flush(se, out)) fwrite(out, 1, 6, fo);
+  } else while (slim_coder_flush(se, out)) fwrite(out, 1, 6, fo);
   fclose(fo);
   if (fd) fclose(fd);
 #ifdef SLIM_TUNE

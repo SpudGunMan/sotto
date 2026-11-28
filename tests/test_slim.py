@@ -25,8 +25,8 @@ need = pytest.mark.skipif(not all(os.path.exists(p) for p in (SLIM, FULL, DEC)),
 # they are the same on any machine; after a change that is meant to move them, put the new
 # values here and say in the PR what PESQ did (docs/sotto-slim.md has the numbers to beat).
 GOLDEN = {
-    "female_libri198_14s": "9ade02e00ec15ce8d2866668b4bc15c5491064f53d2279867a6d21781f9f4604",
-    "male_libri3436_15s": "e448c4d13b930737f952cb26ea9d2bab619bcb70e4305d33a98b96fdbf95ea33",
+    "female_libri198_14s": "86b697f7f8d9df4f93be668e8ad7e499a2f1e31d49833973db0f050030ecbb78",
+    "male_libri3436_15s": "33703fc0580ff2b31fb29c11743264b9b06cc0245e24d70732dc34cb16243c41",
 }
 
 
