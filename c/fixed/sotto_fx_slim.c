@@ -779,7 +779,18 @@ static const int16_t wpick_w[41] = {
 static int32_t idct_q6(const int16_t *v, int i, int sh) {
   int32_t a = 0;
   int j;
+#ifdef SLIM_DCT_MAG
+  /* SLIM_DCT_MAG(m): the 21 magnitudes, m = 0..20, for a platform that computes the rows (the
+     K6): column i steps m = (2i + 1) j mod 80 along the row, so no division per term */
+  int m = 0, s = 2 * i + 1, t;
+  for (j = 1; j < K; j++) {
+    if ((m += s) >= 80) m -= 80;
+    t = m > 40 ? 80 - m : m;
+    a += (int32_t)(v[j - 1] >> sh) * (t > 20 ? -SLIM_DCT_MAG(40 - t) : SLIM_DCT_MAG(t));
+  }
+#else
   for (j = 1; j < K; j++) a += (int32_t)(v[j - 1] >> sh) * SLIM_DCT(j, i);
+#endif
   return (a + (1 << (16 - sh))) >> (17 - sh);           /* Q(23 - sh) -> Q6 */
 }
 
