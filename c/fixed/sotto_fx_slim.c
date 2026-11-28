@@ -923,7 +923,7 @@ int slim_coder_push(slim_enc_t *e, const slim_frame_t *f, unsigned char out[SLIM
 /* after the last frame: call until it returns 0 */
 int slim_coder_flush(slim_enc_t *e, unsigned char out[SLIM_BYTES]) {
   int16_t sb;
-  if (e->have_p && joint_close(e, NULL, out)) return 1;
+  if (e->have_p && joint_close(e, 0, out)) return 1;
   if (!e->have_a) return 0;
   if (!e->have_b) e->fb = e->fa;                             /* an odd count: B = A */
   code_b(&e->fb, e->ra, e->ra, &sb);                         /* the last superframe: next = itself */
