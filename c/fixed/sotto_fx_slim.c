@@ -11,7 +11,10 @@
  *  - searches the shape codebook by cells (slim_cells.h: the target against a stage's
  *    centroids, then only the vectors of the PROBE nearest cells; -DSLIM_FULL_SEARCH compares
  *    every vector), keeps PATHS candidates for an A frame and takes the one that suits the B
- *    frame before it too (the full encoder: 8 paths, the B frames on both sides, the next A).
+ *    frames on both sides too (the second over the next A's first pass), by the peak-weighted
+ *    error of the 2400 encoder's final pick (sotto_fx_enc.c wpick_err); the full encoder: 8
+ *    paths, the B frames on both sides, the next A. -DSLIM_JOINT=0: the B frame before only,
+ *    plain error, 40 ms less delay (the encoder before 2026-11-28).
  * Arithmetic is 16 x 16 -> 32 bits throughout (no 64-bit products, three divisions a lag
  * search aside), state is slim_enc_bytes().
  * SPDX-License-Identifier: MIT */
@@ -34,7 +37,6 @@
 #define W4 120                     /* its window */
 #define LMIN 8                     /* lags at 4 kHz: 500 Hz .. */
 #define LMAX 80                    /* .. 50 Hz */
-#define NL (LMAX - LMIN + 3)       /* scores kept: lags LMIN - 1 .. LMAX + 1 */
 #define SL_NCAND 4
 #ifndef SL_D
 #define SL_D 2                     /* halves of look-ahead in the pitch decision */
@@ -95,11 +97,26 @@ int slim_ovr_n;
 #define UVBW T(16, 2)
 #define HUM T(17, 4)
 #define SLIM_MAXP 4
+#ifndef SLIM_JOINT
+#define SLIM_JOINT 1
+#endif
+#ifdef SLIM_TUNE
+#define NPC SLIM_MAXP                /* A paths kept while the A frame waits */
+#else
+#define NPC PATHS
+#endif
 #ifdef SLIM_TUNE
 #define STAT(i, n) (slim_stat[i] += (n))
 #else
 #define STAT(i, n) ((void)0)
 #endif
+
+/* a path of an A frame's shape search: stages 1 and 2, its reconstruction and its error */
+typedef struct {
+  int16_t sa[2];
+  int16_t rec[NC];
+  int32_t err;
+} apath_t;
 
 typedef struct {
   int16_t lag[SL_NCAND];           /* 4 kHz lag, Q4 */
@@ -136,7 +153,12 @@ struct slim_enc {
   slim_frame_t fa, fb;             /* A(n) and B(n) waiting for A(n + 1) */
   int16_t sa[2], have_a, have_b;
   int16_t ra[NC];                  /* A(n)'s reconstruction, dB Q8 */
-  int16_t cflush;
+#if SLIM_JOINT
+  /* A(n + 1) waits with its paths for A(n + 2)'s first pass, and B(n + 1) with it */
+  slim_frame_t fp, fbp;
+  int16_t have_p, have_bp, npc;
+  apath_t pc[NPC];
+#endif
 };
 
 unsigned slim_enc_bytes(void) { return (unsigned)sizeof(struct slim_enc); }
@@ -745,17 +767,63 @@ static int q_near_u(const unsigned char *tab, int x) {
   return b;
 }
 
-/* a path of an A frame's shape search: stages 1 and 2, its reconstruction and its error */
-typedef struct {
-  int16_t sa[2];
-  int16_t rec[NC];
-  int32_t err;
-} apath_t;
+#if SLIM_JOINT
+/* 10^(-x / 40) for x = 0..40 dB, Q12 (sotto_fx_enc.c wpick_w, vocoder_lab.shape_weights) */
+static const int16_t wpick_w[41] = {
+  4096, 3867, 3651, 3446, 3254, 3072, 2900, 2738, 2584, 2440, 2303, 2175, 2053, 1938,
+  1830, 1727, 1631, 1539, 1453, 1372, 1295, 1223, 1154, 1090, 1029, 971, 917, 866,
+  817, 772, 728, 688, 649, 613, 579, 546, 516, 487, 460, 434, 410};
+
+/* the inverse DCT of shape v (dB Q8, shifted right by sh) at rate-K point i, dB Q6; |v >> sh|
+   <= 8191 keeps the sum of 19 products inside 31 bits (|SLIM_DCT| <= 10,362) */
+static int32_t idct_q6(const int16_t *v, int i, int sh) {
+  int32_t a = 0;
+  int j;
+  for (j = 1; j < K; j++) a += (int32_t)(v[j - 1] >> sh) * SLIM_DCT(j, i);
+  return (a + (1 << (16 - sh))) >> (17 - sh);           /* Q(23 - sh) -> Q6 */
+}
+
+/* shape c's weights at the rate-K points: 10^(-min(x, 40) / 40), x dB below its peak (Q12) */
+static void wpick_weights(const int16_t *c, int16_t *w) {
+  int32_t t[K], mx;
+  int i;
+  for (i = 0; i < K; i++) t[i] = idct_q6(c, i, 2);
+  for (mx = t[0], i = 1; i < K; i++) mx = t[i] > mx ? t[i] : mx;
+  for (i = 0; i < K; i++) {
+    int32_t x = mx - t[i], xi = x >> 6;                      /* dB Q6 */
+    w[i] = xi >= 40 ? wpick_w[40]
+                    : (int16_t)(wpick_w[xi] + (((int32_t)(wpick_w[xi + 1] - wpick_w[xi]) * (x & 63) + 32) >> 6));
+  }
+}
+
+/* the peak-weighted error of a shape residual r (dB Q8): the inverse DCT at each rate-K point
+   squared, weighted by w (Q12), at most 20 x 2^22: three errors weighted 10 sum inside 32 bits */
+static uint32_t wpick_err(const int16_t *r, const int16_t *w) {
+  int16_t q[NC];
+  uint32_t d = 0;
+  int i, k;
+  for (k = 0; k < NC; k++) q[k] = (int16_t)(r[k] > 8191 ? 8191 : r[k] < -8191 ? -8191 : r[k]);
+  for (i = 0; i < K; i++) {
+    int32_t e = idct_q6(q, i, 0);
+    uint32_t sq;
+    if (e > 4095) e = 4095;
+    if (e < -4095) e = -4095;
+    sq = (uint32_t)(e * e) >> 6;                             /* < 2^18 */
+    if (sq > 65535) sq = 65535;
+    d += (sq * (uint32_t)w[i]) >> 6;                         /* < 2^22 */
+  }
+  return d;
+}
+#endif
 
 /* A's shape: the PATHS nearest vectors of stage 1, each with its nearest of stage 2 */
 static int code_a(const slim_frame_t *f, apath_t *p) {
   int16_t s0[SLIM_MAXP], r[NC];
   int np = PATHS > SLIM_MAXP ? SLIM_MAXP : PATHS, i, k;
+#if SLIM_JOINT
+  int16_t w[K];
+  wpick_weights(f->c, w);
+#endif
   np = cb_search(0, f->c, 1, 1, s0, np);
   for (i = 0; i < np; i++, p++) {
     memcpy(r, f->c, sizeof r);
@@ -763,6 +831,9 @@ static int code_a(const slim_frame_t *f, apath_t *p) {
     cb_sub(0, s0[i], r, 1, 1);
     cb_search(1, r, 1, 1, &p->sa[1], 1);
     p->err = cb_sub(1, p->sa[1], r, 1, 1);
+#if SLIM_JOINT
+    p->err = (int32_t)wpick_err(r, w);
+#endif
     for (k = 0; k < NC; k++) p->rec[k] = (int16_t)(f->c[k] - r[k]);
   }
   return np;
@@ -774,7 +845,16 @@ static int32_t code_b(const slim_frame_t *b, const int16_t *ra, const int16_t *r
   int k;
   for (k = 0; k < NC; k++) r[k] = (int16_t)(b->c[k] - ((ra[k] + rn[k]) >> 1));
   cb_search(LR_BST, r, 3, 2, sb, 1);
+#if SLIM_JOINT
+  {
+    int16_t w[K];
+    wpick_weights(b->c, w);
+    cb_sub(LR_BST, *sb, r, 3, 2);
+    return (int32_t)wpick_err(r, w);
+  }
+#else
   return cb_sub(LR_BST, *sb, r, 3, 2);
+#endif
 }
 
 /* the superframe A, B with the next A frame's fields nx and B's shape codeword sb */
@@ -798,11 +878,65 @@ static void code_superframe(slim_enc_t *e, const slim_frame_t *nx, int sb, unsig
   put_bits(out, &pos, sb, 8);
 }
 
+#if SLIM_JOINT
+/* The waiting A frame takes the path with the least error over itself, the B frame before it
+   (over the final A before) and the B frame after it (over nx, the next A's first pass, or
+   itself at the end); frames with no energy count a tenth. Then the superframe before it goes
+   out, when there is one. Returns that count. */
+static int joint_close(slim_enc_t *e, const int16_t *nx, unsigned char out[SLIM_BYTES]) {
+  int16_t sb = 0, sbi = 0, sbj;
+  int i, best = 0, r = 0;
+  uint32_t be = 0;
+  for (i = 0; i < e->npc; i++) {
+    const int16_t *rec = e->pc[i].rec;
+    uint32_t d = (uint32_t)e->pc[i].err * (e->fp.ei > 0 ? 10u : 1u);
+    if (e->have_a) d += (uint32_t)code_b(&e->fb, e->ra, rec, &sbi) * (e->fb.ei > 0 ? 10u : 1u);
+    if (e->have_bp) d += (uint32_t)code_b(&e->fbp, rec, nx ? nx : rec, &sbj) * (e->fbp.ei > 0 ? 10u : 1u);
+    if (i == 0 || d < be) be = d, best = i, sb = sbi;
+  }
+  if (e->have_a) code_superframe(e, &e->fp, sb, out), r = 1;
+  e->fa = e->fp, e->have_a = 1;
+  e->fb = e->fbp, e->have_b = e->have_bp;
+  e->sa[0] = e->pc[best].sa[0], e->sa[1] = e->pc[best].sa[1];
+  memcpy(e->ra, e->pc[best].rec, sizeof e->ra);
+  e->have_p = e->have_bp = 0;
+  return r;
+}
+
+/* An A frame closes the superframe two A frames back (its first pass is the look-ahead of the
+   waiting A's choice) and then waits in turn */
+int slim_coder_push(slim_enc_t *e, const slim_frame_t *f, unsigned char out[SLIM_BYTES]) {
+  apath_t p[SLIM_MAXP];
+  int np, r = 0;
+  if (e->nfr++ & 1) {
+    e->fbp = *f, e->have_bp = 1;
+    return 0;
+  }
+  np = code_a(f, p);
+  if (np > NPC) np = NPC;
+  if (e->have_p) r = joint_close(e, p[0].rec, out);
+  e->fp = *f, e->have_p = 1, e->npc = (int16_t)np;
+  memcpy(e->pc, p, (unsigned)np * sizeof p[0]);
+  return r;
+}
+
+/* after the last frame: call until it returns 0 */
+int slim_coder_flush(slim_enc_t *e, unsigned char out[SLIM_BYTES]) {
+  int16_t sb;
+  if (e->have_p && joint_close(e, NULL, out)) return 1;
+  if (!e->have_a) return 0;
+  if (!e->have_b) e->fb = e->fa;                             /* an odd count: B = A */
+  code_b(&e->fb, e->ra, e->ra, &sb);                         /* the last superframe: next = itself */
+  code_superframe(e, &e->fa, sb, out);
+  e->have_a = 0;
+  return 1;
+}
+#else
 /* An A frame closes the superframe before it: of its shape paths, the one with the least
    error over itself and the B frame before it (frames with no energy count a tenth) */
 int slim_coder_push(slim_enc_t *e, const slim_frame_t *f, unsigned char out[SLIM_BYTES]) {
   apath_t p[SLIM_MAXP];
-  int16_t sb, sbi;
+  int16_t sb, sbi = 0;
   int np, i, best = 0;
   int32_t be = 0;
   if (e->nfr++ & 1) {
@@ -833,6 +967,7 @@ int slim_coder_flush(slim_enc_t *e, unsigned char out[SLIM_BYTES]) {
   e->have_a = 0;
   return 1;
 }
+#endif
 
 int slim_encode10(slim_enc_t *e, const int16_t x[HOP], unsigned char out[SLIM_BYTES]) {
   slim_frame_t f;

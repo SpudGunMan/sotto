@@ -1,6 +1,6 @@
 # sotto 1200 slim encoder: a transmitter for the UV-K6
 
-*2026-11-19. `c/fixed/sotto_fx_slim.c` (API `c/fixed/sotto_slim.h`), bench driver
+*2026-11-19; coder updated 2026-11-28 (joint, peak-weighted A pick). `c/fixed/sotto_fx_slim.c` (API `c/fixed/sotto_slim.h`), bench driver
 `c/fixed/slim_enc.c` (`make -C c fixed/sotto_slim_enc`), Cortex-M0 bench
 `tools/cm0_slim_build.sh` and `c/fixed/cm0/run_slim.py`, tests `tests/test_slim.py`.*
 
@@ -19,13 +19,17 @@ Measured on the Cortex-M0 cycle bench (`c/fixed/cm0/run.py`'s timing model, clan
 
 | | Full encoder (`sotto_fx_enc.c` + `sotto_fx_lr_enc.c`) | Slim encoder |
 |---|---:|---:|
-| Clock for real time, mean / worst superframe | 708 / 759 MHz (flash, `-O2`) | **27 / 29 MHz** (code in RAM, `-Oz`) |
-| | | 21 / 22 MHz (RAM, `-O2`); 37 / 40 MHz (flash, `-Oz`) |
-| State | 26,504 B | **3,148 B** |
-| Stack | 7,544 B | **676 B** (`-Oz`) |
-| Bench image, the 30,720 B codebook included | 109,233 B (`-O2`) | **41,404 B** (`-Oz`), 52,220 B (`-O2`) |
-| of which code and tables without the codebook | | **10,684 B** (`-Oz`) |
-| Codebook vectors read per superframe | every one, for up to 8 paths (in memory) | **about 150** (5 ms of SPI reads) |
+| Clock for real time, mean / worst superframe | 708 / 759 MHz (flash, `-O2`) | **30 / 32 MHz** (code in RAM, `-Oz`) |
+| | | 23 / 25 MHz (RAM, `-O2`); 42 / 45 MHz (flash, `-Oz`) |
+| State | 26,504 B | **3,336 B** |
+| Stack | 7,544 B | **884 B** (`-Oz`) |
+| Bench image, the 30,720 B codebook included | 109,233 B (`-O2`) | **42,164 B** (`-Oz`), 54,452 B (`-O2`) |
+| of which code and tables without the codebook | | **11,444 B** (`-Oz`) |
+| Codebook vectors read per superframe | every one, for up to 8 paths (in memory) | **about 210** (7 ms of SPI reads) |
+
+The 2026-11-28 coder (below) added 3 MHz, 188 B of state, 160 B of stack, 700 B of code and
+about 60 codebook reads to the first version's 27 / 29 MHz, 3,148 B, 724 B, 10,744 B and 150
+reads (`-DSLIM_JOINT=0` builds that version, same bits).
 
 Where the full encoder's 708 MHz goes: 360 in the 64-bit multiply helper (the M0 has none), 138
 in the 8-path codebook search, 77 in the 10 ms analysis, the rest in harmonic fits, divisions
@@ -64,9 +68,14 @@ nearest cells: about 30 vectors a search instead of 256 or 512. Comparing every 
 
 **Two candidates instead of eight paths.** The full coder keeps 8 paths through stages 1-2 and
 picks A's shape jointly with the B frames on both sides and the next A. The slim coder keeps
-the 2 nearest stage-1 vectors, completes each, and takes the one with the least error over
-this A frame and the B frame before it. That needs no extra look-ahead. One candidate instead
-of two costs another 0.03 PESQ.
+the 2 nearest stage-1 vectors and completes each. The A frame then waits for the next A
+frame's first pass (its nearest path), and takes the candidate with the least error over
+itself, the B frame before it (between the final A before and the candidate) and the B frame
+after it (between the candidate and the next A's first pass). The errors are the 2400 encoder's
+peak-weighted ones (docs/envelope-vq.md): the residual taken back to the 20 rate-K points by
+the inverse DCT, each point weighted 10^(-x / 40) for x dB below the frame's peak (to 40 dB).
+That costs 40 ms of delay and two more B-frame searches a superframe. Either half alone is
+worth less than 0.01 PESQ; together 0.036. One candidate instead of two costs 0.06 PESQ.
 
 Everything is 16 x 16 -> 32-bit arithmetic. The state lives in the caller's memory
 (`slim_enc_bytes()`), and the codebook is reached through `SLIM_CB_FETCH(stage, vector, buf)`,
@@ -86,16 +95,37 @@ never saw while tuning (Speech Commands talkers, LibriSpeech, Codec 2's samples)
 
 | Encoder | Set A PESQ / ESTOI | Set B PESQ / ESTOI | 35-voice PESQ |
 |---|---:|---:|---:|
-| Full fixed-point encoder | 2.605 / 0.763 | 2.874 / 0.726 | 2.751 |
-| Slim analysis, full coder | 2.573 / 0.762 | 2.854 / 0.724 | 2.726 |
-| Full analysis, slim coder | 2.527 / 0.756 | 2.800 / 0.719 | 2.675 |
-| **Slim encoder** | **2.530 / 0.755** | **2.803 / 0.714** | **2.678** |
-| Slim, every vector compared | 2.532 / 0.756 | 2.818 / 0.720 | 2.687 |
-| Slim, one candidate | 2.497 / 0.751 | 2.778 / 0.714 | 2.650 |
+| Full fixed-point encoder (v3.10) | 2.626 / 0.760 | 2.907 / 0.730 | 2.775 |
+| Slim analysis, full coder | 2.583 / 0.757 | 2.857 / 0.721 | 2.728 |
+| Full analysis, slim coder | 2.578 / 0.758 | 2.882 / 0.722 | 2.739 |
+| **Slim encoder** | **2.558 / 0.754** | **2.852 / 0.716** | **2.714** |
+| Slim, every vector compared | 2.560 / 0.756 | 2.869 / 0.724 | 2.724 |
+| Slim, one candidate | 2.498 / 0.747 | 2.792 / 0.713 | 2.653 |
+| Slim, first coder (2026-11-19, `-DSLIM_JOINT=0`) | 2.532 / 0.749 | 2.807 / 0.711 | 2.678 |
 | Codec 2 1200 (for scale, set A) | 2.157 / 0.682 | | |
 
-So the slim encoder gives up 0.07 PESQ and 0.01 ESTOI, and most of that is the coder, not the
-analysis. Single voices spread more than the mean: on set A from 0.20 below the full encoder to
+Measured 2026-11-28 on main after the v3.10 pitch fix, which moved the full encoder from
+2.751 to 2.775 (the first version of this table had 2.605 / 2.874 / 2.751 for it and the
+same slim scores within 0.004). The slim encoder now gives up 0.06 PESQ and 0.01 ESTOI, about
+evenly between the analysis and the coder. Differences under about 0.02 are within what
+re-tuning noise moves.
+
+Tried on the coder and not kept (PESQ over the 35 voices): 3 or 4 candidates without the
+joint pick (2.675, 2.668); two stage-2 vectors under each stage-1 one (2.675); the joint pick
+with 4 cells probed (2.706) or 6 cells and 4 candidates (2.705, but about 760 codebook reads
+a superframe). On the analysis, against the first coder: the full encoder's pitch and voicing
+put in the slim one's place (2.691; the pitch alone 2.678), the v3.10 creak hold (2.677), a
+weaker lag taper (LAGW 300: 2.676, 150: 2.655), a 512-point envelope spectrum (an upper bound
+in double precision: 2.685). The slim and full analyses agree on 71 % of frames' voicing codes
+(84 % on voiced or not), the most common split being frames the full encoder calls mixed and
+the slim one unvoiced; that matters for a keyword spotter trained on the full encoder's
+frames more than for PESQ.
+
+On the diphone hunt's 1,621 words (docs/diphone-hunt.md, from the published reference
+column) the 2026-11-28 coder leaves the slim damage level (mean 7.90 to 7.92, the worst 100
+pairs 15.56 to 15.29, shape distance 4.97 to 4.96 dB); the pairs that move by more than 1
+point (43 down, 62 up) move mostly by the voicing the reference analysis hears in the decoded
+audio, which the coder doesn't code. Single voices spread more than the mean: on set A from 0.20 below the full encoder to
 level with it, on set B from 0.35 below to 0.20 above, with 4 of the 19 more than 0.2 below.
 
 Known weak spots, all in the pitch tracker:
@@ -139,8 +169,10 @@ are the PC build's, bit for bit.
   modulator. The only audio the MCU can read today is received FM, demodulated from the chip's
   GP0 IF stream. So the first on-radio use is to listen to an FM signal and encode it; a live
   microphone needs a probe of the chip's transmit-side GP0 codes first.
-- **RAM.** Code and tables (10.7 KB) plus state (3.1 KB) leave about 1.6 KB of the 15,408-byte
-  block for the audio front end and the message. A real-input FFT (512 B of state), the DCT
+- **RAM.** Code and tables (10.7 KB) plus state (3.1 KB) left about 1.6 KB of the 15,408-byte
+  block for the audio front end and the message; the 2026-11-28 coder takes about 0.9 KB of
+  that (700 B of code, 188 B of state) and 160 B more stack, so a module short of room builds
+  with `-DSLIM_JOINT=0`. A real-input FFT (512 B of state), the DCT
   from a 21-entry cosine table (0.7 KB) and the cell lists read from a library slot (1.3 KB)
   would give that back.
 - **SPI time** is taken from the pager's measured 34 µs a read; a cell's vectors are scattered

@@ -26,7 +26,8 @@ int slim_flush(slim_enc_t *e, unsigned char out[SLIM_BYTES]);
 
 /* the two halves on their own (the bench mixes them with the full encoder's):
    slim_analyse10 returns 1 when a 20 ms frame is ready in *f; slim_analyse_flush the same
-   after the input's end; slim_coder_* is sotto 1200's coder on 20 ms frames */
+   after the input's end; slim_coder_* is sotto 1200's coder on 20 ms frames (call
+   slim_coder_flush until it returns 0: the coder holds up to two superframes) */
 int slim_analyse10(slim_enc_t *e, const int16_t x[80], slim_frame_t *f);
 int slim_analyse_flush(slim_enc_t *e, slim_frame_t *f);
 int slim_coder_push(slim_enc_t *e, const slim_frame_t *f, unsigned char out[SLIM_BYTES]);
