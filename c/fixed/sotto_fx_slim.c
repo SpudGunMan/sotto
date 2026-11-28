@@ -662,6 +662,15 @@ static int ivf_cell(int s, int c, int16_t *v) {
   return n;
 }
 #endif
+/* SLIM_IVF_VEC(s, vl, c, v, buf): vector c of the cell SLIM_IVF_CELL just listed in vl, as
+   SLIM_CB_FETCH gives it, its number into v; SLIM_IVF_END(s) after the cell's last. A platform
+   that keeps a copy of the vectors cell by cell (the K6, in its SPI flash) reads a cell in one go. */
+#ifndef SLIM_IVF_VEC
+#define SLIM_IVF_VEC(s, vl, c, v, buf) ((v) = (vl)[c], SLIM_CB_FETCH(s, v, buf))
+#endif
+#ifndef SLIM_IVF_END
+#define SLIM_IVF_END(s) ((void)0)
+#endif
 #endif
 
 /* sum of y (32 y - t) over a vector's bytes: its squared distance from t, less |t|^2, / 128 */
@@ -719,12 +728,11 @@ static int cb_search(int s, const int16_t *r, int num, int den, int16_t *best, i
     for (j = 0; j < np; j++) {
       nv = SLIM_IVF_CELL(s, pc[j], vl);
       for (c = 0; c < nv; c++) {
-        int32_t hsum;
-        v = vl[c];
-        hsum = cb_h(SLIM_CB_FETCH(s, v, buf), t);
+        int32_t hsum = cb_h(SLIM_IVF_VEC(s, vl, c, v, buf), t);
         KEEP(hsum, v)
         STAT(0, 1), STAT(2, 1);
       }
+      SLIM_IVF_END(s);
     }
   }
 #else
