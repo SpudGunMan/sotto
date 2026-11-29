@@ -7,12 +7,14 @@ This page covers what the radio's DSP needs that the float port doesn't have yet
 
 - **`c/`** is a float C port of v3.5. It has a streaming encoder whose pitch tracker decides
   each frame 80 ms late (fixed-lag Viterbi). It also has a decoder with v3.5's concealment.
-  Both link Codec 2 for the sinusoidal analysis, phase synthesis, postfilter and overlap-add.
+  Both use a harmonic sinusoidal core for the analysis, phase synthesis, postfilter and
+  overlap-add: Codec 2's until 2026-11-29, sotto's own MIT one since (`c/sotto_model.c`,
+  `c/sotto_nlp.c`, `docs/sinusoidal-core.md`), with the same bits.
 - **Check against Python.** On 19 voices, 11,170 of 11,173 frames are bit-exact with
   `SottoV35` running the same 80 ms tracker. Given the same bits, the two decoders agree to
   about 100 dB SNR (`docs/results/c_port_check.json`, from `tools/check_c_port.py`).
   - The 3 frames that differ are octave near-ties in the tracker.
-  - The C side uses Codec 2's float FFT and the Python side uses double precision.
+  - The C side uses a float FFT and the Python side uses double precision.
 - **Delay.**
 
   | Stage | Delay |

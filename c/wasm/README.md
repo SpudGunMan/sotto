@@ -9,7 +9,7 @@ at a time:
 
 | module | code | rates |
 |---|---|---|
-| `sotto.wasm` (float, v3.8) | `../sotto.c`, `../sotto_hiss.c`, `../sotto_lr.c`, `../sotto_vlr.c`, `../sotto_vlr_dec.c` and the parts of Codec 2 they call | 2400 (v3.8), 1200 hiss, 600 hiss and 400 hiss, encode and decode at 16 kHz; plain 600 / 400 encode (8 kHz in) |
+| `sotto.wasm` (float, v3.8) | `../sotto.c`, `../sotto_hiss.c`, `../sotto_lr.c`, `../sotto_vlr.c`, `../sotto_vlr_dec.c` and the sinusoidal core and FFT they call (`../sotto_model.c`, `../sotto_nlp.c`, `../kissfft/`) | 2400 (v3.8), 1200 hiss, 600 hiss and 400 hiss, encode and decode at 16 kHz; plain 600 / 400 encode (8 kHz in) |
 | `sotto_vlr.wasm` (fixed point, v3.7 core) | `../fixed/sotto_fx_vlr.c`, `../fixed/sotto_fx_dec.c` | plain 600 / 400 decode, 8 kHz out: the decoder the K6 pager runs |
 
 The page's four rates all carry v3.8's 4-8 kHz hiss band. Plain sotto 600 / 400 (no hiss band,
@@ -20,7 +20,7 @@ of its .sot menu.
 
 ```sh
 sudo apt install clang lld wasi-libc libclang-rt-18-dev-wasm32   # Debian/Ubuntu names
-make                     # in the repository root first: the Codec 2 build (generated codebooks)
+make                     # in the repository root first: the native tools the check compares with
 make -C c/wasm install   # builds sotto.wasm (about 310 KB) and sotto_vlr.wasm (60 KB), copies them to docs/
 make -C c/wasm check     # node: compares every decoder and encoder with the native tools on the
                          # page clips (c/sotto_enc, c/sotto_dec, and a VARIANT=v3.7
@@ -47,7 +47,7 @@ same filter and rounding as scipy's `resample_poly(x, 1, 2)`) and gives the byte
 `sotto_enc -600|-400` of that 8 kHz input; `decodePlain(rate, frames, good)` (needs
 `sotto_vlr.wasm`) gives 8 kHz, the samples of `sotto_vlr_dec_fx 600|400` (bit-exact: integer
 only). The plain decoder plays a hiss stream too, without its hiss band (and with a wrong pitch
-slope where only one frame of a superframe is pitched), which is how the check exercises it. Each call starts Codec 2's random generator afresh, as a new
+slope where only one frame of a superframe is pitched), which is how the check exercises it. Each call makes its decoders afresh, each with its own random phase generator, as a new
 process does, so the result doesn't depend on what the page encoded before.
 
 `encode16` takes an `Int16Array` of 16 kHz speech and returns a `Uint8Array` of 6-byte frames, the
@@ -56,8 +56,8 @@ with silence and encoded (`sotto_enc` drops it). The encoder works best with spe
 `levelTo(float32, -26)` scales float samples to that and returns `{ pcm, gainDb }`. Every frame
 matches the native encoder on the ten page clips. (The two libms may differ in the last bit of a
 few results, which could flip a near-tie, so the check allows 3% of frames to differ. The 98-100%
-measured before came from Codec 2's random generator carrying over from the page's earlier
-decodes; each call now restarts it.)
+measured before came from the random phase generator, then global, carrying over from the
+page's earlier decodes; each call now starts its own.)
 
 The page saves these frames as `.sot` files: raw frames, 6 bytes each (300, 150, 75 or 50 bytes a
 second), no header, so the native tools decode them and the page's "Play a .sot file" button reads

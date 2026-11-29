@@ -1,8 +1,9 @@
 /* sotto: 2400 bit/s speech codec, 48 bits per 20 ms frame.
  *
  * C port of sotto v3.5 (sim/vocoder_lab.py SottoV35) with the real-time pitch tracker
- * (fixed-lag Viterbi, 80 ms look-ahead). Analysis and synthesis reuse Codec 2's sinusoidal
- * model (libcodec2, LGPL-2.1, linked); this code is MIT.
+ * (fixed-lag Viterbi, 80 ms look-ahead). Analysis and synthesis are sotto's own harmonic
+ * sinusoidal model (sotto_model.c, sotto_nlp.c, docs/sinusoidal-core.md). This code is MIT;
+ * its FFT is kiss_fft (kissfft/, BSD-3, Mark Borgerding).
  *
  * Frame: voicing 2 | Wo 7 | energy 5 | shape 34, MSB first, packed into 6 bytes. The shape
  * bits are vector-quantizer indices; their split depends on the codebook the library was

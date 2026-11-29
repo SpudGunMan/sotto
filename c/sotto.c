@@ -245,7 +245,7 @@ static double rk_tilt(const double *rk) {
   return lo / nlo - hi / nhi;
 }
 
-/* sinusoid.n_harm: Codec 2's harmonic count, in float like Codec 2 */
+/* sinusoid.n_harm: the model's harmonic count, in float as the core counts them */
 static int n_harm(float wo) {
   int L = (int)floorf((float)M_PI / wo);
   return (wo * (float)L >= (float)(0.95 * M_PI)) ? L - 1 : L;
@@ -263,8 +263,8 @@ const char *sotto_format(void) {
 
 /* ------------------------------------------------------------------ encoder */
 typedef struct {
-  float wo0;            /* Codec 2's Wo (nlp + two-stage refinement) */
-  int v0;               /* Codec 2's voicing */
+  float wo0;            /* the core's Wo (NLP + two-stage refinement, sm_refine_pitch) */
+  int v0;               /* the core's voicing (sm_voicing) */
   sotto_cpx Sw[NFFT];
   int nc;
   double cand[NCAND];
@@ -301,7 +301,7 @@ struct sotto_enc {
 
 #define R(e, t) (&(e)->ring[(t) % RING])
 
-/* sinusoid.refine: Codec 2's two-stage harmonic-sum refinement around wo */
+/* sinusoid.refine: the two-stage harmonic-sum refinement around wo (as sm_refine_pitch) */
 static double refine(const sotto_cpx *Sw, double wo, double wo_max) {
   static const double span[2] = {5, 1}, step[2] = {1.0, 0.25};
   for (int s = 0; s < 2; s++) {
@@ -933,7 +933,7 @@ static void params_to_frame(struct sotto_dec *d, const sotto_fparams_t *p, dfram
 }
 
 /* model for one 10 ms half (set_wo, from_rate_k, set_energy, mixed cutoff, concealment
-   gain), then Codec 2's phase0 synthesis and postfilter as c2sim runs them */
+   gain), then the core's zero-order phase synthesis and postfilter, as c2sim runs them */
 static void synth(struct sotto_dec *d, double wo, int v, const double *rk, double en, float g,
                   short *out, int half) {
   sotto_model m;
