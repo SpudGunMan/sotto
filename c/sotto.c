@@ -18,6 +18,10 @@
 #include "sotto_codebook.h"
 #include "sotto_internal.h"
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846   /* not in strict C99's <math.h> */
+#endif
+
 #define FS 8000
 #define NSAMP 80          /* 10 ms analysis frame */
 #define MPITCH 320
@@ -271,7 +275,7 @@ typedef struct {
 
 struct sotto_enc {
   sotto_fft_cfg fft;
-  sm_nlp *nlp;
+  struct sm_nlp *nlp;
   float w[MPITCH], W[NFFT], Sn[MPITCH], prev_f0;
   sotto_cpx Sw[NFFT];
   frame_t ring[RING];
