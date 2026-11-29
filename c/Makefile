@@ -1,8 +1,8 @@
-# sotto C port. Links Codec 2 (LGPL-2.1) built in ../build/codec2 from ../codec/codec2.
+# sotto C port, MIT: its sinusoidal core is sotto_model.c and sotto_nlp.c (docs/sinusoidal-core.md),
+# its FFT kiss_fft (kissfft/, BSD-3). It needs nothing but libm.
 #   make                 libsotto.so, libsotto.a, sotto_enc and sotto_dec
 #   make check           API test against the shared library
 #   make install PREFIX=/usr/local   library, header and pkg-config file
-#   make CODEC2_SRC=... CODEC2_LIB=...   to use another Codec 2 tree
 #   make clean all VARIANT=v3.7   for the 8 kHz v3.7 library (VARIANT=v3.6, v3.5: older variants)
 #   make clean all RULE_LAG=5     v3.8 encoder look-ahead in frames (default 10)
 #   make clean all CODEBOOK=sim/data/shape_msvq_9988.npz   for another codebook
@@ -11,8 +11,6 @@
 # The generated tables (sotto_codebook.c, sotto_hiss_tables.c, fixed/fx_tables.c) are committed,
 # so the default build needs no Python. VARIANT=v3.5 or another CODEBOOK generates its own
 # codebook source (sotto_codebook_gen.c) with Python and numpy.
-CODEC2_SRC ?= ../codec/codec2/src
-CODEC2_LIB ?= ../build/codec2/src
 PYTHON ?= python3
 # VARIANT=v3.6: 9+9+8+8 codebook in 8-bit values, energy from the rate-K envelope
 # VARIANT=v3.7: v3.6 plus a pitch candidate at a third of Codec 2's estimate (encoder only,
@@ -60,9 +58,10 @@ VERSION = 0.1.0
 SONAME = libsotto.so.$(MAJOR)
 
 CFLAGS ?= -O2 -g -Wall -Wextra -Wno-unused-parameter
-CFLAGS += $(CFLAGS_VARIANT) -std=c99 -ffp-contract=off -fPIC -fvisibility=hidden -I$(CODEC2_SRC) -I$(CODEC2_LIB)/.. -I.
-# the build-tree Codec 2 is found through an rpath; installed copies use the system path
-C2LIBS = -L$(CODEC2_LIB) -Wl,-rpath,$(abspath $(CODEC2_LIB)) -lcodec2 -lm
+CFLAGS += $(CFLAGS_VARIANT) -std=c99 -ffp-contract=off -fPIC -fvisibility=hidden -I.
+LIBS = -lm
+# the sinusoidal core and its FFT
+CORE_OBJS = sotto_model.o sotto_nlp.o kissfft/kiss_fft.o kissfft/kiss_fftr.o
 
 all: libsotto.so libsotto.a sotto_enc sotto_dec
 
@@ -234,9 +233,13 @@ check-tables:
 	  for f in $$stale; do diff -u $$f tables.chk/$$f | head -20; done; exit 1; fi; \
 	rm -rf tables.chk; echo "generated tables match the generators"
 
-sotto.o: sotto.c sotto.h sotto_codebook.h sotto_internal.h
+sotto.o: sotto.c sotto.h sotto_codebook.h sotto_internal.h sotto_fft.h sotto_model.h sotto_nlp.h
+sotto_model.o: sotto_model.c sotto_model.h sotto_fft.h
+sotto_nlp.o: sotto_nlp.c sotto_nlp.h sotto_model.h sotto_fft.h
+kissfft/kiss_fft.o: kissfft/kiss_fft.c kissfft/kiss_fft.h kissfft/_kiss_fft_guts.h
+kissfft/kiss_fftr.o: kissfft/kiss_fftr.c kissfft/kiss_fftr.h kissfft/kiss_fft.h kissfft/_kiss_fft_guts.h
 sotto_lr.o: sotto_lr.c sotto.h sotto_codebook.h sotto_internal.h sotto_lr_tables.h sotto_lr_dec.inc sotto_hiss_tables.h
-sotto_hiss.o: sotto_hiss.c sotto.h sotto_internal.h sotto_hiss_tables.h sotto_prog.h
+sotto_hiss.o: sotto_hiss.c sotto.h sotto_internal.h sotto_hiss_tables.h sotto_prog.h sotto_fft.h
 sotto_prog.o: sotto_prog.c sotto_prog.h sotto.h sotto_internal.h sotto_codebook.h
 sotto_hiss_tables.o: sotto_hiss_tables.c sotto_hiss_tables.h
 sotto_vlr.o: sotto_vlr.c sotto.h sotto_internal.h sotto_vlr.h sotto_vlr_tables.h
@@ -244,19 +247,19 @@ sotto_vlr_tables.o: sotto_vlr_tables.c sotto_vlr_tables.h
 sotto_vlr_dec.o: sotto_vlr_dec.c sotto_vlr_dec.inc sotto.h sotto_internal.h sotto_vlr.h sotto_vlr_tables.h
 $(CB).o: $(CB).c sotto_codebook.h
 
-libsotto.a: sotto.o sotto_lr.o $(VLR_OBJS) $(CB).o $(HISS_OBJS)
+libsotto.a: sotto.o sotto_lr.o $(VLR_OBJS) $(CB).o $(HISS_OBJS) $(CORE_OBJS)
 	$(AR) rcs $@ $^
 
-libsotto.so.$(VERSION): sotto.o sotto_lr.o $(VLR_OBJS) $(CB).o $(HISS_OBJS)
-	$(CC) -shared -Wl,-soname,$(SONAME) -o $@ $^ $(C2LIBS)
+libsotto.so.$(VERSION): sotto.o sotto_lr.o $(VLR_OBJS) $(CB).o $(HISS_OBJS) $(CORE_OBJS)
+	$(CC) -shared -Wl,-soname,$(SONAME) -o $@ $^ $(LIBS)
 libsotto.so: libsotto.so.$(VERSION)
 	ln -sf $< $(SONAME)
 	ln -sf $< $@
 
 sotto_enc: sotto_enc.o libsotto.a
-	$(CC) -o $@ $^ $(C2LIBS)
+	$(CC) -o $@ $^ $(LIBS)
 sotto_dec: sotto_dec.o libsotto.a
-	$(CC) -o $@ $^ $(C2LIBS)
+	$(CC) -o $@ $^ $(LIBS)
 
 test_api: test_api.o libsotto.so
 	$(CC) -o $@ test_api.o -L. -Wl,-rpath,$(abspath .) -lsotto -lm
@@ -281,7 +284,7 @@ install: libsotto.so libsotto.a sotto.pc
 	install -m 644 sotto.pc $(DESTDIR)$(LIBDIR)/pkgconfig/
 
 clean:
-	rm -f *.o libsotto.a libsotto.so* sotto_enc sotto_dec test_api sotto_codebook_gen.c sotto.pc
+	rm -f *.o kissfft/*.o libsotto.a libsotto.so* sotto_enc sotto_dec test_api sotto_codebook_gen.c sotto.pc
 	rm -rf tables.chk
 	rm -f fixed/*.o fixed/sotto_dec_fx fixed/sotto_enc_fx fixed/sotto_dec_fx_arm fixed/sotto_enc_fx_arm
 	rm -f fixed/sotto_dec_fx_m0 fixed/sotto_enc_fx_m0 fixed/sotto_vlr_dec_fx fixed/sotto_dec_fx_k6

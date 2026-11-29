@@ -6,15 +6,17 @@ out, `sotto_hiss.c`), v3.7 (`SottoV37`, 8 kHz, the 29 KB codebook for the radio'
 `make VARIANT=v3.7`, and v3.6 and v3.5 likewise. It encodes speech into 48-bit frames every
 20 ms (2400 bit/s) and decodes them back, with the same bits as the Python model.
 
-The port reuses Codec 2's sinusoidal analysis and synthesis by linking `libcodec2` (LGPL-2.1,
-built from `codec/codec2/` by `tools/build_codec2.sh`). The code in this directory is MIT.
+The sinusoidal analysis and synthesis are sotto's own, `sotto_model.c` and `sotto_nlp.c`,
+written from the specification in `docs/sinusoidal-core.md` (the method of Rowe's harmonic
+coders, at sotto's sizes). Until 2026-11-29 libsotto linked Codec 2 (LGPL-2.1) for them; the
+new core gives the same frames and decoded samples. The code in this directory is MIT, except
+the FFT, kiss_fft in `kissfft/` (BSD-3, Mark Borgerding, `kissfft/COPYING`). It needs only libm.
 
 ## Build and run
 
-The top-level `make` does the first two steps (see the main README). By hand:
+The top-level `make` does the same (see the main README). By hand:
 
 ```sh
-tools/build_codec2.sh          # once: builds build/codec2/src/libcodec2.so
 make -C c                      # no Python needed: the generated tables are committed
 make -C c check                # API test against libsotto.so
 c/sotto_enc -16 in.raw out.bit   # 16 kHz, 16-bit mono raw in; 6 bytes per frame out (v3.8)
@@ -30,9 +32,8 @@ make -C c install PREFIX=/usr/local
 
 The build produces `libsotto.so` (soname `libsotto.so.0`, version 0.1.0), `libsotto.a`, the
 header `sotto.h` and a pkg-config file (`pkg-config --cflags --libs sotto`). The shared
-library exports only the `sotto_*` functions in `sotto.h`. It needs `libcodec2` at run time:
-the build-tree copy is found through an rpath, and an installed copy through the system's
-library path. `sotto_format()` names the bitstream the library speaks, for example
+library exports only the `sotto_*` functions in `sotto.h` and needs only libm.
+`sotto_format()` names the bitstream the library speaks, for example
 `sotto v3.8, shape 9-9-8-8`. A library built with another codebook can't decode its frames.
 `make -C c RULE_LAG=5` trades the v3.8 encoder's look-ahead (frames, default 10) for
 latency; `docs/c-port.md` has the table.
@@ -93,7 +94,7 @@ random 10% frame loss). On 19 voices with v3.5 (`docs/results/c_port_check.json`
 
 - encoder: 11,170 of 11,173 frames (99.97%) bit-exact. The 3 others are near-ties where the
   pitch tracker can go either way between two octaves: the C side computes spectra with
-  Codec 2's float FFT, the Python side in double precision. Mean PESQ is 2.472 for the C
+  a float FFT, the Python side in double precision. Mean PESQ is 2.472 for the C
   encoder against 2.475 for Python (with the 10% loss).
 - decoder: given the same bits, the C output matches the Python output to about 100 dB SNR,
   concealment included.

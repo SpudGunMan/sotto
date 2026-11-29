@@ -14,13 +14,14 @@ Compare sotto with Codec 2 and with Fusion-style protection over a simulated wea
 
 ## Build libsotto
 
-You need a C compiler, `make` and `cmake`. Python is not needed: the C tables generated from
+You need a C compiler and `make` (and `cmake` for `make check`, which builds Codec 2 for the
+Python model's tests). libsotto needs nothing but libm. Python is not needed: the C tables generated from
 `sim/data/` (codebook, hiss band, fixed-point tables) are committed. From the top of the
 repository:
 
 ```sh
-make                      # Codec 2 fork into build/codec2, then libsotto and the tools in c/
-make check                # C API test, table check, a v3.7 copy in build/c37, then the Python tests (needs the Python dependencies below)
+make                      # libsotto and the tools in c/
+make check                # C API test, table check, a v3.7 copy in build/c37, Codec 2 for c2sim, then the Python tests (needs the Python dependencies below)
 sudo make install         # PREFIX=/usr/local by default; then run sudo ldconfig on Linux
 ```
 
@@ -37,11 +38,10 @@ After `make install`, build a program against it with
 `cc app.c $(pkg-config --cflags --libs sotto)` and `#include <sotto.h>`. The header documents
 the API and the input level the codec expects (speech near −26 dBFS).
 
-- `make install` also installs `libcodec2` and its headers from our fork (`codec/codec2/`,
-  LGPL-2.1), because libsotto calls Codec 2's analysis and synthesis. To keep it apart from a
-  Codec 2 already on your system, install to its own prefix, for example
-  `make install PREFIX=/opt/sotto`, and set `PKG_CONFIG_PATH=/opt/sotto/lib/pkgconfig` and
-  `LD_LIBRARY_PATH=/opt/sotto/lib`.
+- libsotto is MIT all the way through. Its sinusoidal analysis and synthesis are sotto's own
+  (`c/sotto_model.c`, `c/sotto_nlp.c`, written from `docs/sinusoidal-core.md`) and its FFT is
+  kiss_fft (`c/kissfft/`, BSD-3, Mark Borgerding: keep `c/kissfft/COPYING` with binaries). Until
+  2026-11-29 it linked libcodec2; the frames and decoded samples are the same as then.
 - The committed `c/sotto_codebook.c`, `c/sotto_hiss_tables.c` and `c/fixed/fx_tables.c` are
   written by `tools/export_codebook_c.py`, `tools/export_hiss_c.py` and `tools/gen_fx_tables.py`.
   After changing a generator or its `.npz` data, run `make tables` (needs numpy and scipy) and
@@ -58,7 +58,7 @@ the API and the input level the codec expects (speech near −26 dBFS).
   decoder's PESQ are stored, and `make check` (and CI) fails when any of them moves. A cleanup
   should move nothing. When a change is meant to change the sound, run
   `python tools/golden.py --update`, commit `tests/golden/`, and say in the PR what PESQ did.
-- `make distclean` also removes the Codec 2 build. More detail is in `c/README.md`.
+- `make distclean` also removes the Codec 2 build (`make codec2`, for the research tools). More detail is in `c/README.md`.
 
 ## Contents
 
@@ -70,9 +70,9 @@ the API and the input level the codec expects (speech near −26 dBFS).
 - **The Baofeng UV-K6 firmware** (the K6 voice pager, its C library and modules, the Aura patch, the K6 softmodem `modem.k6` and the bench tools) moved to [baitisj/blowfang](https://github.com/baitisj/blowfang) on 2026-11-09, with its history. Paths such as `c/k6/`, `firmware/k6-aura/`, `tools/k6_*` and `docs/k6-*.md` that comments and docs here still mention are in blowfang. Blowfang uses this repository as a git submodule for the codec.
 - `tts/`: **sotto-tts**, a text-to-speech prototype whose output is sotto 1200 superframes: English letter-to-sound rules, timing and intonation rules (or duration and pitch trees trained on Kokoro reading sentences, 3.6 KB), and a 493-byte robotic phoneme table or a 37 KB diphone table cut from Kokoro af_sarah speech, plus 5 KB of whole-word callsign units (machine word error on Harvard sentences 46% and 15%). `python -m tts.synth "This is AG7EW." --wav out.wav`. See `docs/sotto-tts.md`. The same synthesiser in C is `c/tts/` (text to superframes on the K6's fixed-point coder), and `docs/tts.html` runs it in the browser as WebAssembly.
 - `tests/`: `python -m pytest tests`.
-- `c/`: the **C port** of the sotto v3.7 encoder and v3.6 decoder (float, links Codec 2), built as `libsotto` by `make` (see Build libsotto above). See `c/README.md` and `docs/c-port.md` for the plan to run it on the radio's DSP.
+- `c/`: the **C port** of the sotto v3.7 encoder and v3.6 decoder (float, needs only libm), built as `libsotto` by `make` (see Build libsotto above). See `c/README.md` and `docs/c-port.md` for the plan to run it on the radio's DSP.
 - `tools/listening/` and `docs/listening-tests.md`: the blind A/B listening-test pages used to check each codec change by ear.
-- `tools/build_codec2.sh`: builds libcodec2, c2enc, c2dec and c2sim into `build/codec2/src` (the top-level `make` runs it).
+- `tools/build_codec2.sh`: builds libcodec2, c2enc, c2dec and c2sim into `build/codec2/src` for the research tools and the Python model's tests (`make codec2`; `make check` runs it).
 - `sim/`: a C4FM (4-level FSK over FM) link simulator with Rayleigh and two-path
   fading; an FEC race (`fec_race.py`); a waveform race (`waveform_race.py`, `vw_race.py`); and an
   end-to-end speech test through the softmodem (`audio_race.py`, needs the Codec 2 build).
@@ -97,5 +97,7 @@ the API and the input level the codec expects (speech near −26 dBFS).
 
 ## License
 
-- Everything outside `codec/` is MIT (see `LICENSE`).
-- `codec/codec2/` is a fork of Codec 2 and stays **LGPL-2.1** (see `codec/README.md` and `codec/codec2/COPYING`).
+- Everything outside `codec/` is MIT (see `LICENSE`), except kiss_fft in `c/kissfft/`, which is
+  BSD-3 (Mark Borgerding, see `c/kissfft/COPYING`). libsotto, its tools and the WebAssembly
+  builds contain only these two.
+- `codec/codec2/` is a fork of Codec 2 and stays **LGPL-2.1** (see `codec/README.md` and `codec/codec2/COPYING`). It is used only by the research tools and tests, not by libsotto.
