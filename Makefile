@@ -3,7 +3,8 @@
 #   make                          libsotto.so, libsotto.a, c/sotto_enc, c/sotto_dec
 #   make codec2                   Codec 2's library and c2enc, c2dec, c2sim in build/codec2 (sim/, tools/)
 #   make fixed                    the fixed-point (integer-only) encoder and decoder in c/fixed/
-#   make check                    C API test, the generated-table check, the v3.7 build, then the Python tests (pytest)
+#   make check                    C API test, the generated-table check, the v3.7 build, then the Python tests (pytest);
+#                                 it builds Codec 2 too, for the c2sim the Python model analyses with
 #   make c37                      a VARIANT=v3.7 copy of c/ in build/c37 (all + fixed): the 8 kHz core the K6
 #                                 plays, which tests/test_lr.py, test_vlr.py and test_vocoder.py check against
 #   make tables                   regenerate the committed C tables from sim/data/*.npz (numpy, scipy)
@@ -40,7 +41,7 @@ c37:
 	cp -p c/fixed/*.c c/fixed/*.h c/fixed/*.inc $(C37)/fixed/
 	$(MAKE) -C $(C37) VARIANT=v3.7 all fixed
 
-check: lib fixed c37
+check: lib fixed c37 codec2
 	$(MAKE) -C c check
 	$(MAKE) -C c check-tables PYTHON=$(PYTHON)
 	$(PYTHON) -m pytest -q tests

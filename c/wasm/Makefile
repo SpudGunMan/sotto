@@ -2,8 +2,8 @@
 # sotto 1200 hiss, and sotto 600 / 400 (float encoder in sotto.wasm, fixed-point decoder on the
 # v3.7 core in sotto_vlr.wasm, the same code the K6 plays).
 # Needs clang and wasm-ld with a wasm32-wasi sysroot (Debian/Ubuntu: apt install clang lld
-# wasi-libc libclang-rt-dev-wasm32). Run `make` in the repository root first: build/codec2 holds
-# Codec 2's generated codebooks (sotto's own tables are committed in c/).
+# wasi-libc libclang-rt-dev-wasm32). sotto's tables are committed in c/, so nothing needs
+# building first.
 #   make            sotto.wasm and sotto_vlr.wasm
 #   make install    copies them to docs/ (the files the page loads)
 #   make check      runs both under node against the native tools (c/sotto_enc, c/sotto_dec and
@@ -11,21 +11,14 @@
 #   make sotto_fx.wasm   the fixed-point codec (c/fixed) behind the same entry points
 CC_WASM ?= clang
 WASI_SYSROOT ?=
-C2SRC = ../../codec/codec2/src
-C2GEN = ../../build/codec2
 TARGET = --target=wasm32-wasi $(if $(WASI_SYSROOT),--sysroot=$(WASI_SYSROOT))
 CFLAGS = $(TARGET) -O2 -std=gnu99 -ffp-contract=off -ffunction-sections -fdata-sections \
-         -DSOTTO_V36 -DSOTTO_PITCH_THIRD -DSOTTO_V38 -I.. -I$(C2SRC) -I$(C2GEN) -I$(C2GEN)/codec2 -w
-# Codec 2 files the decoder reaches (unused code is dropped by --gc-sections)
-C2FILES = codec2.c codec2_fft.c kiss_fft.c kiss_fftr.c sine.c nlp.c phase.c postfilter.c \
-          quantise.c lpc.c lsp.c interp.c newamp1.c mbest.c pack.c
-C2GENFILES = codebook.c codebookd.c codebookjmv.c codebookge.c codebooknewamp1.c \
-             codebooknewamp1_energy.c codebooknewamp2.c codebooknewamp2_energy.c
+         -DSOTTO_V36 -DSOTTO_PITCH_THIRD -DSOTTO_V38 -I.. -w
 SRCS = sotto_wasm.c ../sotto.c ../sotto_hiss.c ../sotto_codebook.c ../sotto_hiss_tables.c \
        ../sotto_lr.c ../sotto_vlr.c ../sotto_vlr_dec.c ../sotto_vlr_tables.c ../sotto_prog.c \
-       $(addprefix $(C2SRC)/,$(C2FILES)) $(addprefix $(C2GEN)/src/,$(C2GENFILES))
+       ../sotto_model.c ../sotto_nlp.c ../kissfft/kiss_fft.c ../kissfft/kiss_fftr.c
 OBJS = $(patsubst %.c,obj/%.o,$(notdir $(SRCS)))
-vpath %.c . .. $(C2SRC) $(C2GEN)/src
+vpath %.c . .. ../kissfft
 
 all: sotto.wasm sotto_vlr.wasm
 
@@ -36,8 +29,6 @@ sotto.wasm: $(OBJS)
 
 obj/%.o: %.c | obj
 	$(CC_WASM) $(CFLAGS) -c -o $@ $<
-# sotto_wasm.c supplies codec2_rand with a 64-bit state (see there)
-obj/sine.o: CFLAGS += -Dcodec2_rand=codec2_rand_32bit
 obj:
 	mkdir -p obj
 

@@ -24,15 +24,9 @@
 
 #define EXPORT(name) __attribute__((export_name(#name)))
 
-/* Codec 2's random phase generator (sine.c) keeps its state in an unsigned long, which is
- * 64 bits on the 64-bit hosts the native library and the Python model run on but 32 bits in
- * wasm32, so the sequence differs. The Makefile renames sine.c's copy; this one keeps 64 bits
- * and restarts for every stream, as a fresh `sotto_dec` process does. */
-static uint64_t c2_next = 1;
-int codec2_rand(void) {
-  c2_next = c2_next * 1103515245u + 12345u;
-  return (int)((unsigned)(c2_next / 65536) % 32768);
-}
+/* Every decoder (and an encoder's local decoder) has its own random phase generator with a
+ * 64-bit state, starting afresh when it is created (sm_rand, c/sotto_model.h), so each call
+ * here gives what a fresh `sotto_dec` process does. */
 
 EXPORT(sotto_wasm_alloc) void *sotto_wasm_alloc(int n) { return malloc((size_t)n); }
 EXPORT(sotto_wasm_free) void sotto_wasm_free(void *p) { free(p); }
@@ -70,7 +64,6 @@ EXPORT(sotto_wasm_out_len16) int sotto_wasm_out_len16(int n) { return n * SOTTO_
  * out: sotto_wasm_out_len16(n) samples. Returns the samples written. */
 EXPORT(sotto_wasm_decode16) int sotto_wasm_decode16(const unsigned char *bits, const unsigned char *good, int n,
                                                     short *out) {
-  c2_next = 1;
   struct sotto_dec16 *d = sotto_dec16_create();
   if (!d) return -1;
   short y[SOTTO_SAMPLES_PER_FRAME_16K];
@@ -94,7 +87,6 @@ EXPORT(sotto_wasm_decode16) int sotto_wasm_decode16(const unsigned char *bits, c
  * every field known, the samples are sotto_wasm_decode16's. Returns the samples written. */
 EXPORT(sotto_wasm_decode16_prog) int sotto_wasm_decode16_prog(const unsigned char *bits, const unsigned char *known,
                                                               int n, short *out) {
-  c2_next = 1;
   struct sotto_dec16 *d = sotto_dec16_create();
   sotto_fparams_t *p = malloc((size_t)(n > 0 ? n : 1) * sizeof *p);
   unsigned char *rows = malloc((size_t)(n > 0 ? n : 1) * (SOTTO_BYTES_PER_FRAME + 1));
@@ -129,8 +121,6 @@ EXPORT(sotto_wasm_max_frames16) int sotto_wasm_max_frames16(int n) { return n / 
 /* speech: n samples at 16 kHz (padded with silence to whole 20 ms frames);
  * out: sotto_wasm_max_frames16(n) * 6 bytes. Returns the frames written. */
 EXPORT(sotto_wasm_encode16) int sotto_wasm_encode16(const short *speech, int n, unsigned char *out) {
-  c2_next = 1;   /* every stream starts the generator afresh, as a new process does: the encoders
-                    run Codec 2 code too (sotto 1200 hiss has a local decoder) */
   struct sotto_enc16 *e = sotto_enc16_create();
   if (!e) return -1;
   short x[SOTTO_SAMPLES_PER_FRAME_16K];
@@ -158,7 +148,6 @@ EXPORT(sotto_wasm_max_frames_lr16) int sotto_wasm_max_frames_lr16(int n) {
 /* speech: n samples at 16 kHz (padded with silence to whole 40 ms blocks); out:
  * sotto_wasm_max_frames_lr16(n) * 6 bytes. Returns the superframes written. */
 EXPORT(sotto_wasm_encode_lr16) int sotto_wasm_encode_lr16(const short *speech, int n, unsigned char *out) {
-  c2_next = 1;
   struct sotto_lr_enc16 *e = sotto_lr_enc16_create();
   if (!e) return -1;
   short x[SOTTO_LR_SAMPLES_PER_FRAME_16K];
@@ -178,7 +167,6 @@ EXPORT(sotto_wasm_out_len_lr16) int sotto_wasm_out_len_lr16(int n) { return (n +
  * `sotto_dec -16 -1200` writes them. Returns the samples written. */
 EXPORT(sotto_wasm_decode_lr16) int sotto_wasm_decode_lr16(const unsigned char *bits, const unsigned char *good, int n,
                                                           short *out) {
-  c2_next = 1;
   struct sotto_lr_dec16 *d = sotto_lr_dec16_create();
   if (!d) return -1;
   short y[SOTTO_LR_SAMPLES_PER_FRAME_16K];
@@ -203,7 +191,6 @@ EXPORT(sotto_wasm_max_frames_vlr16) int sotto_wasm_max_frames_vlr16(int rate, in
  * out: sotto_wasm_max_frames_vlr16(rate, n) * 6 bytes, as `sotto_enc -16 -600|-400` writes
  * them. Returns the superframes written. */
 EXPORT(sotto_wasm_encode_vlr16) int sotto_wasm_encode_vlr16(int rate, const short *speech, int n, unsigned char *out) {
-  c2_next = 1;
   struct sotto_vlr_enc16 *e = sotto_vlr_enc16_create(rate);
   if (!e) return -1;
   short x[160];
@@ -226,7 +213,6 @@ EXPORT(sotto_wasm_vlr_out_len16) int sotto_wasm_vlr_out_len16(int rate, int n) {
  * samples at 16 kHz, as `sotto_dec -16 -600|-400` writes them. Returns the samples written. */
 EXPORT(sotto_wasm_decode_vlr16) int sotto_wasm_decode_vlr16(int rate, const unsigned char *bits,
                                                             const unsigned char *good, int n, short *out) {
-  c2_next = 1;
   struct sotto_vlr_dec16 *d = sotto_vlr_dec16_create(rate);
   if (!d) return -1;
   int ns = sotto_vlr_samples16(d), w = 0, max = sotto_wasm_vlr_out_len16(rate, n);
@@ -268,7 +254,6 @@ EXPORT(sotto_wasm_max_frames_vlr) int sotto_wasm_max_frames_vlr(int rate, int n)
 /* rate 600 or 400; speech: n samples at 8 kHz (padded with silence to whole 10 ms blocks);
  * out: sotto_wasm_max_frames_vlr(rate, n) * 6 bytes. Returns the superframes written. */
 EXPORT(sotto_wasm_encode_vlr) int sotto_wasm_encode_vlr(int rate, const short *speech, int n, unsigned char *out) {
-  c2_next = 1;
   struct sotto_vlr_enc *e = sotto_vlr_enc_create(rate);
   if (!e) return -1;
   short x[80];

@@ -60,6 +60,12 @@ jobs:
           make -C c check-rowgen PYTHON=false
           make -C c check-synthstate PYTHON=false
           make -C c check-lowdelay PYTHON=false
+      - name: libsotto needs no Codec 2 (MIT all through, docs/sinusoidal-core.md)
+        run: |
+          test ! -e build/codec2
+          if ldd c/libsotto.so | grep codec2; then exit 1; fi
+          if nm -D --undefined-only c/libsotto.so | grep -i -E 'codec2|kiss_fft'; then exit 1; fi
+          echo "libsotto links only libm and libc"
   tables:
     runs-on: ubuntu-latest
     steps:
