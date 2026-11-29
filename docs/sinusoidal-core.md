@@ -23,6 +23,11 @@ decimal point are `double`, and C's usual promotions apply.
 
 ## Types and constants
 
+The signatures below leave out the FFT configurations: in `c/sotto_model.h` and
+`c/sotto_nlp.h`, which hold the exact declarations, a function that runs an FFT takes
+its configuration (or the forward and inverse pair) first, and the pitch estimator's
+state is `struct sm_nlp`.
+
 ```c
 typedef struct { float real, imag; } sotto_cpx;
 
@@ -271,10 +276,12 @@ sit within 6 dB of it, so noise between formants is not synthesised as buzz.
 
 ### The generator
 
-`sm_rand`: an unsigned long `next`, starting at 1 in each decoder;
+`sm_rand`: a 64-bit unsigned `next` (`uint64_t`), starting at 1 in each decoder;
 `next = next * 1103515245 + 12345`, and the value is `(unsigned)(next / 65536) % 32768`.
-(The C standard's sample rand(). Each decoder has its own, so two decoders in one
-process don't disturb each other.)
+(The C standard's sample rand() with the state of a 64-bit `unsigned long`, kept at 64
+bits on wasm32 and Windows too, where `long` is 32 bits, so every platform makes the
+same phases. Each decoder has its own, so two decoders in one process don't disturb
+each other.)
 
 ### Sine synthesis and overlap-add
 

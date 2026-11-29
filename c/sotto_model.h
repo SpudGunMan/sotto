@@ -7,6 +7,7 @@
 #ifndef SOTTO_MODEL_H
 #define SOTTO_MODEL_H
 
+#include <stdint.h>
 #include "sotto_fft.h"
 
 #define SOTTO_MAX_AMP 160
@@ -32,8 +33,9 @@ typedef struct {
     int voiced;
 } sotto_model;
 
+/* 64 bits everywhere, so wasm32 and Windows (32-bit long) give the same phases as 64-bit Linux */
 typedef struct {
-    unsigned long next;
+    uint64_t next;
 } sm_rand;
 
 void sm_rand_init(sm_rand *r);
