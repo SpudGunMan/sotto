@@ -11,13 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "codec2_fft.h"
-#include "defines.h"
-#include "newamp1.h"
-#include "nlp.h"
-#include "phase.h"
-#include "postfilter.h"
-#include "sine.h"
+#include "sotto_fft.h"
+#include "sotto_model.h"
+#include "sotto_nlp.h"
 #include "sotto.h"
 #include "sotto_codebook.h"
 #include "sotto_internal.h"
@@ -25,7 +21,7 @@
 #define FS 8000
 #define NSAMP 80          /* 10 ms analysis frame */
 #define MPITCH 320
-#define NFFT FFT_ENC      /* 512 */
+#define NFFT SM_NFFT      /* 512 */
 #define K 20              /* rate-K envelope points */
 #define NC (K - 1)        /* DCT coefficients sent (1..K-1) */
 
@@ -265,7 +261,7 @@ const char *sotto_format(void) {
 typedef struct {
   float wo0;            /* Codec 2's Wo (nlp + two-stage refinement) */
   int v0;               /* Codec 2's voicing */
-  COMP Sw[NFFT];
+  sotto_cpx Sw[NFFT];
   int nc;
   double cand[NCAND];
   double cost[NST];
@@ -274,11 +270,10 @@ typedef struct {
 } frame_t;
 
 struct sotto_enc {
-  C2CONST c2;
-  codec2_fft_cfg fft;
-  void *nlp;
+  sotto_fft_cfg fft;
+  sm_nlp *nlp;
   float w[MPITCH], W[NFFT], Sn[MPITCH], prev_f0;
-  COMP Sw[NFFT];
+  sotto_cpx Sw[NFFT];
   frame_t ring[RING];
   long n_an;            /* frames analysed */
   long n_dec;           /* frames decided */
@@ -303,7 +298,7 @@ struct sotto_enc {
 #define R(e, t) (&(e)->ring[(t) % RING])
 
 /* sinusoid.refine: Codec 2's two-stage harmonic-sum refinement around wo */
-static double refine(const COMP *Sw, double wo, double wo_max) {
+static double refine(const sotto_cpx *Sw, double wo, double wo_max) {
   static const double span[2] = {5, 1}, step[2] = {1.0, 0.25};
   for (int s = 0; s < 2; s++) {
     int L = (int)(PI_D / wo);
@@ -324,7 +319,7 @@ static double refine(const COMP *Sw, double wo, double wo_max) {
 
 /* Least-squares fit of one windowed sinusoid to Sw[al..bl): returns the residual energy
    and adds the band energy to *sig (the MBE fit of est_voicing_mbe). */
-static double harm_fit(const COMP *Sw, const float *W, double wo, int l, double *sig, int f32) {
+static double harm_fit(const sotto_cpx *Sw, const float *W, double wo, int l, double *sig, int f32) {
   int al, bl, off;
   if (f32) {            /* harmonic_snr is called with a float32 Wo: numpy then works in float32 */
     float w = (float)wo, tp = (float)(2 * PI_D);
@@ -357,7 +352,7 @@ static double harm_fit(const COMP *Sw, const float *W, double wo, int l, double 
 /* sinusoid.fit_error; with lo, also log(fit_error(low=True) / fit_error()), the residual floored
    at 2^-20 of the band energy (track_pitch_voicing low_rank): what the energy
    below the first harmonic's band (sinusoid.low_band) would add */
-static double fit_error(const COMP *Sw, const float *W, double wo, double *lo) {
+static double fit_error(const sotto_cpx *Sw, const float *W, double wo, double *lo) {
   double k = wo * NFFT / (2 * PI_D);
   int L = (int)(2500.0 / wo_hz(wo));
   if (L < 1) L = 1;
@@ -375,7 +370,7 @@ static double fit_error(const COMP *Sw, const float *W, double wo, double *lo) {
 }
 
 /* sinusoid.odd_even_db */
-static double odd_even_db(const COMP *Sw, double w) {
+static double odd_even_db(const sotto_cpx *Sw, double w) {
   int h = (int)(w * NFFT / (2 * PI_D) / 4);
   if (h < 1) h = 1;
   int L = (int)(1500.0 / wo_hz(w));
@@ -396,7 +391,7 @@ static double odd_even_db(const COMP *Sw, double w) {
 }
 
 /* mean per-harmonic SNR (dB) of the harmonics below 1 kHz (sinusoid.harmonic_snr) */
-static double low_snr(const COMP *Sw, const float *W, float wo) {
+static double low_snr(const sotto_cpx *Sw, const float *W, float wo) {
   int L = n_harm(wo), n = 0;
   double sum = 0;
   for (int l = 1; l <= L; l++) {
@@ -410,7 +405,7 @@ static double low_snr(const COMP *Sw, const float *W, float wo) {
 }
 
 /* sinusoid.amplitudes: harmonic magnitudes at a double-precision Wo */
-static void amplitudes(const COMP *Sw, double wo, MODEL *m) {
+static void amplitudes(const sotto_cpx *Sw, double wo, sotto_model *m) {
   double r = 2 * PI_D / NFFT;
   m->Wo = (float)wo;
   m->L = n_harm((float)wo);
@@ -426,7 +421,7 @@ static void amplitudes(const COMP *Sw, double wo, MODEL *m) {
 static double nccf_t(const struct sotto_enc *e, long t, double period);
 
 /* sinusoid.odd_peaks_db */
-static double odd_peak(const COMP *Sw, double f) {
+static double odd_peak(const sotto_cpx *Sw, double f) {
   int c = (int)(f * NFFT / (2 * PI_D) + 0.5), lo = c - 1 > 1 ? c - 1 : 1;
   double p = 0;
   for (int i = lo; i <= c + 1; i++) {
@@ -436,7 +431,7 @@ static double odd_peak(const COMP *Sw, double f) {
   return p;
 }
 
-static double odd_peaks_db(const COMP *Sw, double w) {
+static double odd_peaks_db(const sotto_cpx *Sw, double w) {
   double a = odd_peak(Sw, w) * odd_peak(Sw, 3 * w) * 4;
   double m = (odd_peak(Sw, 0.5 * w) + odd_peak(Sw, 1.5 * w)) * (odd_peak(Sw, 2.5 * w) + odd_peak(Sw, 3.5 * w));
   return 5 * log10((a + 1e-30) / (m + 1e-30));
@@ -584,8 +579,8 @@ static void msvq_search(const double *c, const double *sh, int *idx) {
 }
 
 /* vocoder_lab.to_rate_k for one frame */
-static void to_rate_k(const MODEL *m, double *rk) {
-  double f[MAX_AMP], a[MAX_AMP], amax = -1e300;
+static void to_rate_k(const sotto_model *m, double *rk) {
+  double f[SOTTO_MAX_AMP], a[SOTTO_MAX_AMP], amax = -1e300;
   for (int h = 1; h <= m->L; h++) {
     f[h - 1] = h * (double)m->Wo * FS / (2 * PI_D);
     a[h - 1] = 20 * log10f(m->A[h] + 1e-16f);
@@ -675,7 +670,7 @@ static void decide(struct sotto_enc *e, long t, int k) {
   frame_t *f = R(e, t);
   double wd = fold_step(e, t, k ? f->cand[k - 1] : f->wo0, k > 0);
   float wo = (float)wd;
-  MODEL m;
+  sotto_model m;
   memset(&m, 0, sizeof m);
   amplitudes(f->Sw, wd, &m);
   float s = 0;            /* float32, as vocoder_lab.frame_energy_db */
@@ -775,12 +770,11 @@ struct sotto_enc *sotto_enc_create(void) {
   struct sotto_enc *e = calloc(1, sizeof *e);
   if (!e) return NULL;
   init_tables();
-  e->c2 = c2const_create(FS, N_S);
-  e->fft = codec2_fft_alloc(NFFT, 0, NULL, NULL);
-  e->nlp = nlp_create(&e->c2);
-  make_analysis_window(&e->c2, e->fft, e->w, e->W);
+  e->fft = sotto_fft_alloc(NFFT, 0);
+  e->nlp = sm_nlp_create();
+  sm_analysis_window(e->fft, e->w, e->W);
   for (int i = 0; i < MPITCH; i++) e->Sn[i] = 1.0f;
-  e->prev_f0 = 1 / P_MAX_S;
+  e->prev_f0 = 1 / 0.0200;              /* 50 Hz, the longest pitch period */
   e->peak = -1e9;
   e->hold_age = 99;
   return e;
@@ -788,23 +782,23 @@ struct sotto_enc *sotto_enc_create(void) {
 
 void sotto_enc_destroy(struct sotto_enc *e) {
   if (!e) return;
-  nlp_destroy(e->nlp);
-  codec2_fft_free(e->fft);
+  sm_nlp_destroy(e->nlp);
+  sotto_fft_free(e->fft);
   free(e);
 }
 
 static void analyse_10ms(struct sotto_enc *e, const short *x) {
-  MODEL m;
+  sotto_model m;
   float pitch;
   memmove(e->Sn, e->Sn + NSAMP, (MPITCH - NSAMP) * sizeof(float));
   for (int i = 0; i < NSAMP; i++) e->Sn[MPITCH - NSAMP + i] = x[i];
   for (int i = 0; i < NSAMP; i++) e->xh[(e->n_an * NSAMP + i) % XH] = x[i];
-  nlp(e->nlp, e->Sn, NSAMP, &pitch, e->Sw, e->W, &e->prev_f0);
-  m.Wo = TWO_PI / pitch;
-  dft_speech(&e->c2, e->fft, e->Sw, e->Sn, e->w);
-  two_stage_pitch_refinement(&e->c2, &m, e->Sw);
-  estimate_amplitudes(&m, e->Sw, e->W, 1);
-  est_voicing_mbe(&e->c2, &m, e->Sw, e->W);
+  sm_nlp(e->nlp, e->Sn, &pitch, &e->prev_f0);
+  m.Wo = SM_TWO_PI / pitch;
+  sm_dft_speech(e->fft, e->Sw, e->Sn, e->w);
+  sm_refine_pitch(&m, e->Sw);
+  sm_amplitudes(&m, e->Sw);
+  sm_voicing(&m, e->Sw, e->W);
   long a = e->n_an++;
   frame_t *f = R(e, a);
   f->wo0 = m.Wo;
@@ -869,10 +863,10 @@ typedef struct {       /* one decoded 20 ms frame, before synthesis */
 } dframe_t;
 
 struct sotto_dec {
-  C2CONST c2;
-  codec2_fft_cfg phase_fwd, phase_inv;
-  codec2_fftr_cfg fftr_inv;
-  float Pn[2 * NSAMP], Sn_[2 * NSAMP], ex_phase[MAX_AMP + 1], bg_est;
+  sotto_fft_cfg phase_fwd, phase_inv;
+  sotto_fftr_cfg fftr_inv;
+  float Pn[2 * NSAMP], Sn_[2 * NSAMP], ex_phase[SOTTO_MAX_AMP + 1], bg_est;
+  sm_rand rng;         /* the phases' random numbers, this decoder's own */
   unsigned char last[SOTTO_BYTES_PER_FRAME];
   int have_last, run, prev_v;
   long n;              /* frames received */
@@ -886,19 +880,19 @@ struct sotto_dec *sotto_dec_create(void) {
   struct sotto_dec *d = calloc(1, sizeof *d);
   if (!d) return NULL;
   init_tables();
-  d->c2 = c2const_create(FS, N_S);
-  d->phase_fwd = codec2_fft_alloc(NEWAMP1_PHASE_NFFT, 0, NULL, NULL);
-  d->phase_inv = codec2_fft_alloc(NEWAMP1_PHASE_NFFT, 1, NULL, NULL);
-  d->fftr_inv = codec2_fftr_alloc(FFT_DEC, 1, NULL, NULL);
-  make_synthesis_window(&d->c2, d->Pn);
+  d->phase_fwd = sotto_fft_alloc(SM_PHASE_NFFT, 0);
+  d->phase_inv = sotto_fft_alloc(SM_PHASE_NFFT, 1);
+  d->fftr_inv = sotto_fftr_alloc(SM_NFFT, 1);
+  sm_synthesis_window(d->Pn);
+  sm_rand_init(&d->rng);
   return d;
 }
 
 void sotto_dec_destroy(struct sotto_dec *d) {
   if (!d) return;
-  codec2_fft_free(d->phase_fwd);
-  codec2_fft_free(d->phase_inv);
-  codec2_fftr_free(d->fftr_inv);
+  sotto_fft_free(d->phase_fwd);
+  sotto_fft_free(d->phase_inv);
+  sotto_fftr_free(d->fftr_inv);
   free(d);
 }
 
@@ -938,8 +932,8 @@ static void params_to_frame(struct sotto_dec *d, const sotto_fparams_t *p, dfram
    gain), then Codec 2's phase0 synthesis and postfilter as c2sim runs them */
 static void synth(struct sotto_dec *d, double wo, int v, const double *rk, double en, float g,
                   short *out, int half) {
-  MODEL m;
-  COMP H[MAX_AMP + 1];
+  sotto_model m;
+  sotto_cpx H[SOTTO_MAX_AMP + 1];
   memset(&m, 0, sizeof m);
   if (!v && (V38 || wo < WO_MIN)) wo = WO_MIN;    /* v3.8: unvoiced noise harmonics 50 Hz apart */
   m.Wo = (float)wo;
@@ -955,7 +949,7 @@ static void synth(struct sotto_dec *d, double wo, int v, const double *rk, doubl
   if (V38 && !v && rk_tilt(rk) < 0) gain *= pow(10, UV_GAIN_DB / 20);   /* a real fricative */
   for (int h = 1; h <= m.L; h++) m.A[h] = (float)(m.A[h] * gain) * g;
   {   /* for the hiss band: envelope at FB (hiss_band.model_env) and class */
-    double f[MAX_AMP], a[MAX_AMP];
+    double f[SOTTO_MAX_AMP], a[SOTTO_MAX_AMP];
     for (int h = 1; h <= m.L; h++) {
       f[h - 1] = h * (double)m.Wo * FS / (2 * PI_D);
       a[h - 1] = 20 * log10(m.A[h] + 1e-9);
@@ -967,10 +961,10 @@ static void synth(struct sotto_dec *d, double wo, int v, const double *rk, doubl
     int c = (int)(MIX_HZ / (m.Wo * FS / (float)(2 * PI_D))) + 1;
     m.voiced = c > 2 ? c : 2;
   }
-  determine_phase(&d->c2, H, &m, NEWAMP1_PHASE_NFFT, d->phase_fwd, d->phase_inv);
-  phase_synth_zero_order(NSAMP, &m, d->ex_phase, H);
-  postfilter(&m, &d->bg_est);
-  synthesise(NSAMP, d->fftr_inv, d->Sn_, &m, d->Pn, 1);
+  sm_min_phase(d->phase_fwd, d->phase_inv, H, &m);
+  sm_phase_synth(&m, d->ex_phase, H, &d->rng);
+  sm_postfilter(&m, &d->bg_est, &d->rng);
+  sm_synthesise(d->fftr_inv, d->Sn_, &m, d->Pn);
   for (int i = 0; i < NSAMP; i++) {
     float x = d->Sn_[i];
     out[i] = x > 32767.0f ? 32767 : x < -32767.0f ? -32767 : (short)x;

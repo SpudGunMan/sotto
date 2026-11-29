@@ -221,7 +221,7 @@ to 2N.
 128-point complex FFTs forward and inverse. It gives each harmonic the phase of a
 minimum-phase filter with the model's magnitude response.
 
-1. `AmdB[h] = 20 * log10f(A[h])` and `fk[h] = (float)h * Wo * (8000 / 2000.0) / M_PI`
+1. `AmdB[h] = 20.0 * log10f(A[h])` and `fk[h] = (float)h * Wo * (8000 / 2000.0) / M_PI`
    (the harmonic's frequency in kHz; `M_PI` is `<math.h>`'s double) for h = 1 to L. Every A[h] is above 0.
 2. Sample the dB response at the 65 bins of a 128-point FFT,
    `x[i] = (8000 / 1000.0) * (float)i / 128` kHz, by parabolic interpolation through
@@ -261,7 +261,7 @@ minimum-phase filter with the model's magnitude response.
 level from quiet unvoiced frames and randomises the phase of voiced harmonics that
 sit within 6 dB of it, so noise between formants is not synthesised as buzz.
 
-- `e = 1e-12 + sum of A[h]^2` (float, h = 1 to L), `e = 10 * log10f(e / L)`.
+- `e = 1e-12 + sum of A[h]^2` (float, h = 1 to L), `e = 10.0 * log10f(e / L)`.
 - When `e < 40.0` and the frame is unvoiced: `*bg_est = *bg_est * (1.0 - 0.1) +
   e * 0.1`.
 - `thresh = expf(2.302585092994046f * ((*bg_est + 6.0) / 20.0))`, a float (ten to
