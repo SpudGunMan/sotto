@@ -5,8 +5,49 @@ on:
   push:
     branches: [main]
   pull_request:
+    # watermark/ (the prototype and its C port) and its page docs/watermark.* use nothing this
+    # workflow builds or tests; they have their own light workflow (watermark.yml). The pages'
+    # HTML (docs/*.html) isn't built or tested here either; the scripts and .wasm they load are.
+    # One path per line.
+    paths-ignore:
+      - 'watermark/**'
+      - 'docs/*.html'
+      - 'docs/watermark.js'
+      - 'docs/watermark.wasm'
 
 jobs:
+  # The wasm and M4 jobs build nothing of the slim encoder (c/fixed/sotto_fx_slim.c and its
+  # bench, tests and docs), so a pull request that touches only those skips them. Pushes to
+  # main run everything.
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      codec: ${{ steps.files.outputs.codec }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: files
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ]; then echo codec=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          git diff --name-only "$BASE" HEAD > changed.txt
+          cat changed.txt
+          # slim-encoder-only paths, one per line
+          grep -v -x -E \
+            -e 'c/fixed/sotto_fx_slim\.c' \
+            -e 'c/fixed/sotto_slim\.h' \
+            -e 'c/fixed/slim_enc\.c' \
+            -e 'c/fixed/slim_cells\.h' \
+            -e 'c/fixed/cm0/run_slim\.py' \
+            -e 'tools/cm0_slim_build\.sh' \
+            -e 'tools/gen_slim_ivf\.py' \
+            -e 'tests/test_slim\.py' \
+            -e 'docs/sotto-slim\.md' \
+            changed.txt > other.txt || true
+          if [ -s other.txt ]; then echo codec=true >> "$GITHUB_OUTPUT"; else echo codec=false >> "$GITHUB_OUTPUT"; fi
+
   build-without-python:
     runs-on: ubuntu-latest
     steps:
@@ -66,6 +107,8 @@ jobs:
   # Ubuntu 24.04: its clang 18 and wasi-libc built docs/*.wasm; 26.04's wasi-libc imports
   # fd_prestat_get, which docs/sotto.js does not provide.
   wasm:
+    needs: scope
+    if: needs.scope.outputs.codec == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -90,6 +133,8 @@ jobs:
         run: make PYTHON=false
       - name: WebAssembly codec against the native tools
         run: make -C c/wasm check PYTHON=python
+      - name: WebAssembly sotto-tts against the native tool
+        run: make -C c/wasm check-tts
   # The K6 firmware moved to baitisj/blowfang (2026-11-09). A new file under one of its old paths
   # here would fork it quietly, so this fails and points there. One path per line.
   k6-moved-to-blowfang:
@@ -127,6 +172,8 @@ jobs:
   # c/fixed/cm4/): the M4 build's bits and samples must equal the x86 build's, and no 40 ms call
   # may take more than the STM32F405's 168 MHz. The MHz, RAM and flash table goes to the summary.
   cm4-sotto-1200:
+    needs: scope
+    if: needs.scope.outputs.codec == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

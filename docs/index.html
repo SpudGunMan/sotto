@@ -59,6 +59,18 @@
   table.cmp th { color: var(--muted); font-weight: 600; font-size: 0.88rem; }
   table.cmp td.num { text-align: right; font-variant-numeric: tabular-nums; }
   table.cmp tr.best td { background: var(--accent-soft); }
+  .pages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 18px 0 10px; }
+  .tile { display: flex; flex-direction: column; gap: 3px; padding: 11px 13px 12px; background: var(--card); border: 1px solid var(--line);
+          border-radius: 10px; color: var(--fg); text-decoration: none; min-width: 0; transition: border-color 0.12s; }
+  .tile:hover { border-color: var(--accent); }
+  .tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tile b { font-size: 1rem; color: var(--accent); }
+  .tile span:last-child { color: var(--muted); font-size: 0.85rem; line-height: 1.4; }
+  .tile .kind { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+  .tile .kind.new { color: var(--warn); font-weight: 600; }
+  .jump { font-size: 0.9rem; color: var(--muted); }
+  @media (max-width: 760px) { .pages { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (prefers-reduced-motion: reduce) { .tile { transition: none; } }
   @media (max-width: 680px) {
     .grid2 { grid-template-columns: 1fr; }
     .grid2 .row { grid-template-columns: 1fr auto; }
@@ -71,17 +83,18 @@
 <main>
   <h1>sotto</h1>
   <p class="lede">Open 2400 bit/s digital voice for FM radios: a vocoder, error correction and a C4FM modem path, built for small fixed-point DSPs. Slower links get the same 48-bit frame stretched to 1200, 600 and 400 bit/s.</p>
-  <p>New to vocoders? <a href="course/">How sotto works</a> is a short illustrated course (written for high-school students) on pitch, envelopes, quantization, synthesis and the radio link.</p>
-
-  <div class="try" style="display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between">
-    <p style="margin:0;flex:1 1 360px"><b>New: progressive sotto.</b> Watch and hear a clip arrive in scans, like a progressive JPEG: rough after a quarter of the bits, sharper as the rest comes in. Squeeze the link with a resistor, pause it, or feed it your own voice.</p>
-    <a class="dl" href="progressive.html" style="background:var(--accent);color:var(--card)">Open the progressive demo</a>
-  </div>
-  <div class="try" style="display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between">
-    <p style="margin:0;flex:1 1 360px"><b>On the air: FuSotto.</b> sotto inside standard C4FM, DMR and M17 frames, sent and received by unmodified handhelds. Keep the frame, open the voice.</p>
-    <a class="dl" href="fusotto.html">Read the FuSotto manifesto</a>
-  </div>
-  <h2 style="margin-top:24px">Why sotto</h2>
+  <nav class="pages" aria-label="sotto pages">
+    <a class="tile" href="progressive.html"><span class="kind">Demo</span><b>Progressive sotto</b><span>A clip arrives in scans like a progressive JPEG. Squeeze the link and hear what has arrived.</span></a>
+    <a class="tile" href="tts.html"><span class="kind">Demo</span><b>sotto-tts</b><span>Type anything and hear it spoken at 1200 bit/s, from a 37 KB table of sound pairs.</span></a>
+    <a class="tile" href="watermark.html"><span class="kind new">New</span><b>Voice watermark</b><span>A callsign in the phase of the voice's harmonics, decoded after a repeater as it plays.</span></a>
+    <a class="tile" href="fusotto.html"><span class="kind">Manifesto</span><b>FuSotto</b><span>sotto inside standard C4FM, DMR and M17 frames, on unmodified handhelds.</span></a>
+    <a class="tile" href="course/"><span class="kind">Course</span><b>How sotto works</b><span>Pitch, envelopes, quantization, synthesis and the radio link, for high-school students.</span></a>
+    <a class="tile" href="tts-course/"><span class="kind">Course</span><b>How sotto-tts talks</b><span>From letters to sounds to sotto frames, step by step.</span></a>
+    <a class="tile" href="diphone-hunt.html"><span class="kind">Lab</span><b>Diphone hunt</b><span>Every sound pair of the speech table, heard four ways, worst first.</span></a>
+    <a class="tile" href="https://github.com/baitisj/sotto"><span class="kind">Code</span><b>baitisj/sotto</b><span>The codec, modem, C ports and these pages, MIT-licensed.</span></a>
+  </nav>
+  <p class="jump">On this page: <a href="#why">Why sotto</a> · <a href="#try">Try your own voice</a> · <a href="#rates">Four rates</a> · <a href="#part1">Codec 2 encoder</a> · <a href="#part2">More voices</a> · <a href="#part3">Channel protection</a> · <a href="#part4">Neural vocoder</a></p>
+  <h2 id="why" style="margin-top:24px">Why sotto</h2>
   <p>Open digital voice on ham radio mostly means Codec 2, whose low-rate modes are no longer being developed, while every Fusion, D-STAR and DMR radio carries a closed AMBE vocoder. The newest open voice codecs are neural networks, which need far more processing than the radios people already own. sotto is built for those radios: the TI C5517 DSP inside a Yaesu FTM-300D, and the 168 MHz Cortex-M4 in OpenRTX handhelds such as the TYT MD-UV380, which the M17 project uses. In simulation its v3.8 encoder and decoder fit both chips (on average, C5517: 137 and 55 MHz of 200; Cortex-M4: 118 and 36 MHz of 168), and it is MIT-licensed.</p>
   <p>Is a small codec giving up much? We tested sotto against FARGAN, the neural vocoder in Opus, decoding the same 2400 bit/s bits. Stock FARGAN came out level with sotto's own decoder, at several times the compute and eight times the memory, too much for either radio. Remove sotto's hiss index (the 4-8 kHz band carried in bits sotto already sends) and FARGAN gets worse, so that idea helps a neural decoder too. Listen in <a href="#part4">Part 4</a>; details in <a href="https://github.com/baitisj/sotto/blob/main/docs/fargan-study.md">fargan-study.md</a>.</p>
   <div class="tablewrap"><table class="cmp">
@@ -94,7 +107,7 @@
   </table></div>
   <p class="note">Wideband PESQ (0-8 kHz), mean of 10 clean voices, no radio channel. FARGAN fed the original speech's own features scores 2.72, but those take far more than 2400 bit/s to send; the gap is mostly sotto's 34-bit envelope, and closing it would mean retraining a network for each target, on hardware this project doesn't assume.</p>
 
-  <h2 style="margin-top:24px">Try it with your own voice</h2>
+  <h2 id="try" style="margin-top:24px">Try it with your own voice</h2>
   <section class="try" aria-labelledby="try-h">
     <p id="try-h" style="margin-top:0">Record up to 30 seconds, or pick an audio file, and the page encodes the same recording at all four rates (2400, 1200, 600 and 400 bit/s) and decodes each one, so you can switch between them. The encoders and decoders run here, in your browser, compiled to WebAssembly from the same C code that targets the radios; nothing is uploaded. A <code>.sot</code> file is the bitstream itself: 6 bytes per frame, so 300, 150, 75 or 50 bytes a second (the C tools decode it too: <code>c/sotto_dec -16 [-1200|-600|-400] file.sot out.raw</code>). Every rate here carries the 4-8 kHz hiss band; the menu also plays plain sotto 600 and 400, the 8 kHz streams the UV-K6 pager sends (<code>sotto_enc -600|-400</code>).</p>
     <div class="controls">
@@ -115,7 +128,7 @@
   <div class="tablewrap"><table class="cmp">
     <thead><tr><th>Mode</th><th>48 bits every</th><th>What it sends</th><th>Audio</th><th>PESQ</th></tr></thead>
     <tbody>
-      <tr><td>sotto v3.8 (2400)</td><td class="num">20 ms</td><td>pitch, voicing, energy and a 34-bit envelope every frame</td><td>16 kHz, hiss band</td><td class="num" id="rates-2400"></td></tr>
+      <tr><td>sotto 2400 (v3.8 frames)</td><td class="num">20 ms</td><td>pitch, voicing, energy and a 34-bit envelope every frame</td><td>16 kHz, hiss band</td><td class="num" id="rates-2400"></td></tr>
       <tr><td>sotto 1200 hiss</td><td class="num">40 ms</td><td>one frame with a coarser envelope, then one coded as small steps from its neighbours</td><td>16 kHz, hiss band</td><td class="num" id="rates-1200"></td></tr>
       <tr><td>sotto 600 hiss</td><td class="num">80 ms</td><td>4 frames: one voicing pattern, a pitch line, an energy level and its change, and envelopes every 40 ms with straight lines between; the hiss band rides in the pitch bits of unpitched stretches</td><td>16 kHz, hiss band</td><td class="num" id="rates-600"></td></tr>
       <tr><td>sotto 400 hiss</td><td class="num">120 ms</td><td>6 frames, the same way</td><td>16 kHz, hiss band</td><td class="num" id="rates-400"></td></tr>
@@ -124,23 +137,23 @@
   <p class="note">PESQ is narrowband (0-4 kHz, mean of the six voices), so it can't hear the 4-8 kHz hiss band. Listening tests on other voices: sotto 1200 hiss beat plain sotto 1200 in all 6 pairs and came close to v3.8 (2 ties, 1 loss); sotto 600 beat Codec 2 700C (3-0) and Codec 2 1200 (2-0); sotto 400 split 1-1 with Codec 2 700C. Adding the hiss band to 600 and 400 won all 7 of its listening pairs against the plain modes, and sotto 600 hiss tied sotto 1200 hiss (2 of 2); with it, narrowband PESQ moves from 2.09 to 2.12 at 600 and from 1.76 to 1.79 at 400. Details: <a href="https://github.com/baitisj/sotto/blob/main/docs/sotto-1200-hiss.md">sotto-1200-hiss.md</a>, <a href="https://github.com/baitisj/sotto/blob/main/docs/sotto-vlr.md">sotto-vlr.md</a>.</p>
   <div id="rategrid" class="grid2"></div>
 
-  <h2>Part 1: sotto's encoder against Codec 2's</h2>
+  <h2 id="part1">Part 1: sotto's encoder against Codec 2's</h2>
   <p>Both encoders run at 2400 bit/s (48 bits every 20 ms). Each pair went through exactly the same chain: the same System Fusion (C4FM) frames and error protection, the same simulated radio channel with the same fading, and the same software receiver. The only difference is the encoder and decoder.</p>
   <p>
     <span class="cond">no radio channel</span>
     <span class="cond">UHF 446 MHz, 60 km/h, 52 dB-Hz (a weak mobile signal)</span>
     <span class="cond">VHF 146 MHz, 30 km/h, 56 dB-Hz (slow fading)</span>
   </p>
-  <p class="note">The score is PESQ, an automatic speech-quality estimate from 1 (bad) to 4.5 (excellent), averaged over three fading runs. It is the narrowband version (0-4 kHz), so it can't hear sotto's 4-8 kHz hiss band. sotto v3.8 is an early prototype: a mel-spaced spectral envelope in place of Codec 2's 10th-order LPC, quantized with a codebook trained on 632 speakers and small enough (29 KB) for the radio's DSP, a tracker that decides pitch and voicing together, its own handling of lost frames, and, new in v3.8, 16 kHz output with the hiss of s, sh, f and whispers rebuilt from bits it already sends.</p>
+  <p class="note">The score is PESQ, an automatic speech-quality estimate from 1 (bad) to 4.5 (excellent), averaged over three fading runs. It is the narrowband version (0-4 kHz), so it can't hear sotto's 4-8 kHz hiss band. sotto v3.8 (the frame format and decoder; the encoder is v3.10, with November 2026's pitch tracker fixes) is an early prototype: a mel-spaced spectral envelope in place of Codec 2's 10th-order LPC, quantized with a codebook trained on 632 speakers and small enough (29 KB) for the radio's DSP, a tracker that decides pitch and voicing together, its own handling of lost frames, and, new in v3.8, 16 kHz output with the hiss of s, sh, f and whispers rebuilt from bits it already sends.</p>
   <p class="note" id="wasm-note">The sotto rows are not audio files. The page fetches what the receiver produced (6 bytes per 20 ms frame, under 5 KB per clip, plus a list of the frames that failed their check) and decodes it in your browser with sotto's C decoder compiled to WebAssembly. <span id="wasm-status">Loading the decoder…</span></p>
 
   <div id="encoders"></div>
 
-  <h2>Part 2: more voices, no radio channel</h2>
+  <h2 id="part2">Part 2: more voices, no radio channel</h2>
   <p>Eight LibriSpeech readers whose voices were kept out of the codebook's training (the same 12 s clips sotto's tests score), at 16 kHz. No radio channel, so this is the codec alone. The sotto rows are decoded here from the encoder's 3600 bytes per clip.</p>
   <div id="more" class="grid2"></div>
 
-  <h2>Part 3: same encoder (Codec 2), different channel protection</h2>
+  <h2 id="part3">Part 3: same encoder (Codec 2), different channel protection</h2>
   <p>These clips all use the stock Codec 2 2400 encoder. The rows differ only in how the voice bits are protected and where they sit in the Fusion frame.</p>
   <p>
     <span class="cond">UHF 446 MHz, 60 km/h, 52 dB-Hz</span>
@@ -156,7 +169,7 @@
 
   <h2>What you're hearing</h2>
   <p><b>sotto v3.8</b> (Part 1) describes the spectrum with 20 mel-spaced amplitudes, quantized with 34 bits by a four-stage codebook trained on 632 speakers (Google's Speech Commands volunteers and LibriSpeech readers), plus a formant postfilter and a frame-energy field, where Codec 2 uses a 10th-order LPC filter. The codebook is stored as 8-bit values in 29 KB, so it fits in the radio's DSP alongside the modem, and the energy field measures only the band the envelope covers, so a low hum doesn't turn into buzz. Its tracker starts from Codec 2's pitch estimate and fixes octave errors (pitch reported at double or half its true value), which Codec 2 makes most often on higher voices. The same tracker decides which frames are voiced, follows pitch up to 500 Hz, and avoids the warbling that wandering pitch causes in quiet transitions. Breathy sounds like the "v" in "five" get harmonics only below 1 kHz with noise above, at no extra bits. Pauses decode as true silence. When a frame is lost, it holds the last sound for 40 ms and fades it out within 80 ms, which a listener preferred to repeating and cutting. It keeps Codec 2's synthesis. It needs no memory between frames, so a lost frame doesn't damage the next one.</p>
-  <p><b>New in v3.8:</b> the decoder plays 16 kHz audio. Codec 2 and earlier sotto versions stop at 4 kHz, which is why s, sh and f sound dull on them. In frames with no pitch (the hiss sounds), the 7 pitch bits are free, so v3.8 uses 6 of them to send how loud the 4-8 kHz hiss is, and the decoder rebuilds it as shaped noise. Voiced sounds get an upper band predicted from their 0-4 kHz shape, and the seventh bit carries a slow side channel (three numbers every 2 s) that corrects that prediction for the speaker's voice. Frames stay 48 bits, and a v3.7 decoder still plays a v3.8 stream (without the upper band). Whispers and voiced hiss (the z in "prism") are sent as hiss too. The ve9qrp recording only exists at 8 kHz, so its original has no upper band; its sotto rows still get some, because the decoder predicts the upper band of voiced sounds from the lower one.</p>
+  <p><b>New in v3.8:</b> the decoder plays 16 kHz audio. Codec 2 and earlier sotto versions stop at 4 kHz, which is why s, sh and f sound dull on them. In frames with no pitch (the hiss sounds), the 7 pitch bits are free, so v3.8 uses 6 of them to send how loud the 4-8 kHz hiss is, and the decoder rebuilds it as shaped noise. Voiced sounds get an upper band predicted from their 0-4 kHz shape, and the seventh bit carries a slow side channel (three numbers every 2 s) that corrects that prediction for the speaker's voice. Frames stay 48 bits, and a v3.7 decoder still plays a v3.8 stream (without the upper band). Later encoders write the same v3.8 frames: v3.9 lifts short drops to half pitch, and v3.10 (November 2026) fixes pitch errors heard on synthetic voices, such as a fundamental skipped for three times the pitch, half-pitch onsets and octave slides in word-final creak (<a href="https://github.com/baitisj/sotto/blob/main/docs/pitch-errors.md">pitch-errors.md</a>). Whispers and voiced hiss (the z in "prism") are sent as hiss too. The ve9qrp recording only exists at 8 kHz, so its original has no upper band; its sotto rows still get some, because the decoder predicts the upper band of voiced sounds from the lower one.</p>
   <p><b>VW slot</b> (used for everything in Part 1) puts the voice in the full-rate part of the Fusion frame, adds a CRC to each 20 ms frame and protects everything with a strong tail-biting convolutional code. <b>DN slot + our code</b> uses the half-rate slot Fusion radios use for DN mode, with a weaker version of the same code. <b>Fusion-style protection</b> mimics how DN protects its voice bits (the first 27 bits sent three times, the rest unprotected), applied to Codec 2. That's a statement about Codec 2 with that protection, not about AMBE+2, whose decoder is built around it.</p>
   <p>At 146 MHz and 30 km/h, fades outlast the 100 ms interleaver, so whole frames are lost. sotto fades lost frames out quickly. Spreading each codeword over two Fusion frames (200 ms) helps at 60 km/h and is still being tested.</p>
   <p class="note">Simulation only, not yet on the air. Sources: the ve9qrp recording from the Codec 2 project, and LibriSpeech readers (CC BY 4.0; see <a href="samples/README.md">samples/README.md</a>). Details: <a href="https://github.com/baitisj/sotto/blob/main/docs/encoder-v1.md">encoder-v1.md</a> (v1 to v3.6), <a href="https://github.com/baitisj/sotto/blob/main/docs/unvoiced-hiss.md">unvoiced-hiss.md</a> (v3.8), <a href="https://github.com/baitisj/sotto/blob/main/docs/audio-race.md">audio-race.md</a>. Code: <a href="https://github.com/baitisj/sotto">github.com/baitisj/sotto</a> (MIT; the Codec 2 fork is LGPL-2.1).</p>

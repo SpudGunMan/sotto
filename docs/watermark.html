@@ -1,0 +1,840 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Harmonic Phase Watermark</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="A callsign hidden in the phase of a talker's harmonics, so it rides through an FM repeater with the voice. Mark your own recording, send it through a simulated repeater and watch the receiver decode it as it plays.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one reading column; the receiver console is the hero, a full-width instrument panel
+   with its controls above a scope of lanes (audio, pitch, slot bits, codeword). */
+:root {
+  --bg: #eef1f4;
+  --panel: #ffffff;
+  --ink: #15202a;
+  --muted: #56636f;
+  --rule: #d3dae1;
+  --zero: #5b6b7a;       /* bit 0, clean audio, even (reference) harmonics */
+  --one: #c25e00;        /* bit 1, marked audio, odd (rotated) harmonics */
+  --one-soft: #fbe9d7;
+  --scope: #f6f8fa;
+  --good: #1f7a4d;
+  --warn: #9a6a00;
+  --bad: #b23a3a;
+  --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --body: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f151b; --panel: #172029; --ink: #e4eaef; --muted: #98a6b3; --rule: #2a3642;
+    --zero: #9fb0c0; --one: #f29a45; --one-soft: #3a2817; --scope: #121a22;
+    --good: #5fc690; --warn: #e2b340; --bad: #ec7b7b;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f151b; --panel: #172029; --ink: #e4eaef; --muted: #98a6b3; --rule: #2a3642;
+  --zero: #9fb0c0; --one: #f29a45; --one-soft: #3a2817; --scope: #121a22;
+  --good: #5fc690; --warn: #e2b340; --bad: #ec7b7b;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 16px; line-height: 1.55;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 2.5rem 4rem;
+}
+main { max-width: 62rem; margin: 0 auto; display: flex; flex-direction: column; gap: 2.75rem; }
+h1, h2, h3 { font-family: var(--display); font-stretch: 112%; text-wrap: balance; margin: 0; line-height: 1.15; }
+h1 { font-size: clamp(1.9rem, 4.5vw, 2.8rem); font-weight: 800; letter-spacing: -0.01em; }
+h2 { font-size: 1.35rem; font-weight: 700; }
+h3 { font-size: 1rem; font-weight: 700; }
+p { margin: 0; max-width: 65ch; }
+a { color: var(--one); }
+.eyebrow { font-family: var(--mono); font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+header, section { display: flex; flex-direction: column; gap: 1rem; }
+header { gap: 0.9rem; }
+.lede { font-size: 1.12rem; }
+.note { color: var(--muted); font-size: 0.92rem; }
+code, .num { font-family: var(--mono); font-size: 0.88em; }
+.num { font-variant-numeric: tabular-nums; }
+
+/* console */
+.console { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; padding: 1rem 1.1rem 1.1rem; display: flex; flex-direction: column; gap: 0.9rem; min-width: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: center; }
+.field { display: inline-flex; gap: 0.45rem; align-items: center; font-size: 0.92rem; }
+.field > span { font-family: var(--mono); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+button, select, input[type=text], .filebtn {
+  font: inherit; font-size: 0.92rem; border-radius: 7px; border: 1px solid var(--rule); background: var(--panel);
+  color: var(--ink); padding: 0.4rem 0.75rem;
+}
+button, .filebtn { cursor: pointer; }
+button.go { background: var(--one); border-color: var(--one); color: var(--panel); font-weight: 600; }
+button:disabled { opacity: 0.5; cursor: default; }
+input[type=text] { width: 6.5rem; font-family: var(--mono); text-transform: uppercase; }
+input#code { width: 4.2rem; }
+select { max-width: 100%; }
+button:focus-visible, select:focus-visible, input:focus-visible, .filebtn:focus-within { outline: 2px solid var(--one); outline-offset: 2px; }
+.seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 0.4rem 0.75rem; border-right: 1px solid var(--rule); }
+.seg button:last-child { border-right: 0; }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--panel); }
+.seg.listen button[aria-pressed="true"].orig { background: var(--zero); }
+.seg.listen button[aria-pressed="true"].mark { background: var(--one); }
+.filebtn { position: relative; display: inline-block; }
+.filebtn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.rec-dot { display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--bad); margin-right: 0.35rem; }
+.divider { height: 1px; background: var(--rule); }
+
+.readout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 1rem; align-items: stretch; }
+@media (max-width: 720px) { .readout { grid-template-columns: minmax(0, 1fr); } }
+.id-card { border-radius: 10px; padding: 0.8rem 1rem; background: var(--scope); border: 1px solid var(--rule); display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+.id-card .big { font-family: var(--mono); font-weight: 600; font-size: clamp(1.4rem, 4vw, 2rem); letter-spacing: 0.04em; font-variant-numeric: tabular-nums; }
+.id-card.found { border-color: var(--good); }
+.id-card.found .big { color: var(--good); }
+.id-card .sub { color: var(--muted); font-size: 0.88rem; }
+.log { list-style: none; margin: 0; padding: 0; font-family: var(--mono); font-size: 0.78rem; color: var(--muted); display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+.log li { display: grid; grid-template-columns: 4.2rem minmax(0, 1fr); gap: 0.5rem; }
+.log li.future { opacity: 0.35; }
+.log li b { color: var(--ink); font-weight: 600; }
+
+.step { display: flex; flex-direction: column; gap: 0.7rem; padding-bottom: 1rem; border-bottom: 1px solid var(--rule); min-width: 0; }
+.step:last-child { border-bottom: 0; padding-bottom: 0; }
+.step-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; }
+.stepnum { display: inline-grid; place-items: center; width: 1.6rem; height: 1.6rem; border-radius: 50%; background: var(--ink); color: var(--panel); font-family: var(--mono); font-size: 0.8rem; font-weight: 600; }
+.step-head h3 { font-size: 1.05rem; }
+.clipwave { position: relative; height: 64px; border-radius: 8px; background: var(--scope); border: 1px solid var(--rule); overflow: hidden; }
+.clipwave canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.cliphead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); left: 0; }
+.clipmsg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 0.9rem; }
+.filebtn.off { opacity: 0.5; cursor: default; }
+.filebtn.off input { cursor: default; }
+.scope-wrap { position: relative; border-radius: 8px; background: var(--scope); border: 1px solid var(--rule); overflow: hidden; touch-action: none; cursor: pointer; }
+#scope { display: block; width: 100%; height: 300px; }
+.transport { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: center; }
+.time { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stats { display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; font-size: 0.86rem; color: var(--muted); }
+.stats b { color: var(--ink); font-family: var(--mono); font-weight: 600; font-variant-numeric: tabular-nums; }
+#status { font-size: 0.86rem; color: var(--muted); min-height: 1.3em; }
+.legend { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; font-size: 0.8rem; color: var(--muted); }
+.legend i { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 2px; margin-right: 0.3rem; vertical-align: -0.05rem; }
+.dl { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 10px; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: right; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--rule); white-space: nowrap; font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child { text-align: left; }
+thead th { font-family: var(--mono); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+tbody tr:last-child td { border-bottom: 0; }
+td .sub { color: var(--muted); font-size: 0.8rem; }
+td.here { background: var(--one-soft); }
+.pill { display: inline-block; padding: 0.02rem 0.45rem; border-radius: 99px; font-family: var(--mono); font-size: 0.78rem; border: 1px solid currentColor; }
+.pill.good { color: var(--good); } .pill.warn { color: var(--warn); } .pill.bad { color: var(--bad); }
+
+.how { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+@media (max-width: 720px) { .how { grid-template-columns: minmax(0, 1fr); } }
+.how ol, ul.plain { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: 0.55rem; max-width: 65ch; }
+.diagram { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 0.8rem; overflow-x: auto; }
+.diagram svg { display: block; width: 100%; height: auto; min-width: 300px; }
+.formula { font-family: var(--mono); background: var(--one-soft); padding: 0.6rem 0.8rem; border-radius: 8px; font-size: 0.9rem; overflow-x: auto; max-width: 100%; }
+footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--rule); padding-top: 1rem; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <span class="eyebrow">sotto lab · FM voice · AG7EW · simulation, decoded in your browser</span>
+    <h1>Harmonic phase watermark</h1>
+    <p class="lede">A repeater throws away a CTCSS tone at its 300 Hz filter and makes up its own. It can't throw away your voice. So the ID goes into the voice: the sender locks to the talker's pitch and turns the phase of the odd harmonics between 500 and 2600 Hz, four bits per 32 ms of vowel, carrying a repeating frame with a callsign and a one-byte "tone" code.</p>
+    <p class="note">Everything below runs here, in WebAssembly built from the C port of the prototype: sotto's pitch tracker, the sender, a two-hop FM repeater simulation, and the receiver. Record yourself or open a file, and the receiver shows what it reads as the audio plays. <a href="index.html">sotto main page</a>.</p>
+  </header>
+
+  <section aria-labelledby="h-try">
+    <h2 id="h-try">Record, embed, decode</h2>
+    <div class="console">
+      <div class="step" aria-labelledby="h-step1">
+        <div class="step-head">
+          <span class="stepnum">1</span><h3 id="h-step1">Audio</h3>
+          <div class="seg" role="group" aria-label="Audio">
+            <button type="button" id="src-251" aria-pressed="true">Male 251</button>
+            <button type="button" id="src-3536" aria-pressed="false">Female 3536</button>
+            <button type="button" id="src-own" aria-pressed="false">Your own</button>
+          </div>
+        </div>
+        <div class="clipwave" id="clipwrap"><canvas id="clipwave" aria-label="Waveform of the audio"></canvas><div class="cliphead" id="cliphead" hidden></div><span class="clipmsg" id="clipmsg"></span></div>
+        <div class="row">
+          <button type="button" id="rec" disabled>Record</button>
+          <label class="filebtn off" id="file-label">Open a file…<input type="file" id="file" accept="audio/*" disabled></label>
+          <button type="button" id="clip-play" disabled>Play</button>
+          <span class="note" id="clip-note"></span>
+        </div>
+      </div>
+
+      <div class="step" aria-labelledby="h-step2">
+        <div class="step-head">
+          <span class="stepnum">2</span><h3 id="h-step2">Embed an ID</h3>
+          <label class="field"><input type="checkbox" id="embed-on" checked> <span>optional</span></label>
+        </div>
+        <div class="row">
+          <label class="field"><span>Call</span><input type="text" id="call" value="AG7EW" maxlength="6" spellcheck="false" autocomplete="off"></label>
+          <label class="field"><span>Tone</span><input type="text" id="code" value="5A" maxlength="2" spellcheck="false" autocomplete="off"></label>
+          <label class="field"><span>Band, both ends</span>
+            <select id="band">
+              <option value="0">500-2600 Hz, 4 bits per slot</option>
+              <option value="1">900-2000 Hz, 2 bits per slot</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <button type="button" id="embed" disabled>Embed</button>
+          <button type="button" id="marked-play" disabled>Play marked</button>
+          <button type="button" id="dl-mark" disabled>Download marked WAV</button>
+          <span class="note" id="embed-note"></span>
+        </div>
+      </div>
+
+      <div class="step" aria-labelledby="h-step3">
+        <div class="step-head">
+          <span class="stepnum">3</span><h3 id="h-step3">Decode</h3>
+        </div>
+        <div class="row">
+          <label class="field"><span>Through</span><select id="channel"></select></label>
+          <button type="button" class="go" id="run" disabled>Decode</button>
+          <span id="status" role="status"></span>
+        </div>
+
+        <div class="readout">
+          <div class="id-card" id="idcard" aria-live="polite">
+            <span class="eyebrow">Receiver</span>
+            <span class="big" id="idbig">waiting</span>
+            <span class="sub" id="idsub">&nbsp;</span>
+          </div>
+          <ol class="log" id="log"></ol>
+        </div>
+
+        <div class="scope-wrap" id="scope-wrap"><canvas id="scope" aria-label="Receiver scope: audio, pitch, slot bits and codeword, with the playhead"></canvas></div>
+        <div class="legend">
+          <span><i style="background:var(--zero)"></i>bit 0</span>
+          <span><i style="background:var(--one)"></i>bit 1</span>
+          <span>slot rows: sub-bands, highest on top</span>
+          <span><i style="background:transparent;outline:2px solid var(--bad);outline-offset:-2px"></i>read wrong (when step 2 marked it)</span>
+          <span><i style="background:var(--good)"></i>codeword bit agrees with the decoded frame</span>
+        </div>
+        <div class="transport">
+          <button type="button" id="play" disabled>Play</button>
+          <div class="seg listen" role="group" aria-label="What you hear">
+            <button type="button" class="orig" id="hear-orig" aria-pressed="false">Original</button>
+            <button type="button" class="mark" id="hear-mark" aria-pressed="false">Marked</button>
+            <button type="button" id="hear-rx" aria-pressed="true">What the receiver hears</button>
+          </div>
+          <span class="time" id="time">0.0 / 0.0 s</span>
+        </div>
+        <div class="stats" id="stats"></div>
+        <div class="dl"><button type="button" id="dl-rx" disabled>Download what the receiver hears (WAV)</button></div>
+      </div>
+    </div>
+    <p class="note">Acoustic coupling: record your voice in step 1, embed, and play the marked audio into a radio's microphone. Then record what comes out of another radio's speaker as a new clip, skip step 2, and decode it with "Direct". Recording keeps the browser's echo cancelling, noise suppression and gain control off.</p>
+    <p class="note">The receiver never sees the sender's pitch track, the slot timing or the bits. Every 256 ms it re-reads all the audio heard so far: it tracks the pitch, finds the slot grid and the filters' phase bend blindly, and tries all 124 codeword starts. It counts an ID once the same frame decodes twice running. It works ahead of the playhead, and the display follows what had been heard at each moment. Audio you open or record never leaves the browser.</p>
+  </section>
+
+  <section aria-labelledby="h-results">
+    <h2 id="h-results">Does the ID get through?</h2>
+    <p>Seconds of talking until the receiver had the ID, and the share of raw slot bits it read wrong. The Python columns are the prototype on the 8 kHz clips. The browser column is this page's C port on whatever voice is selected above; run the sweep to fill it.</p>
+    <div class="row"><button type="button" id="sweep">Sweep the selected voice through every channel</button><span class="note" id="sweep-note"></span></div>
+    <div class="table-wrap"><table id="results"></table></div>
+    <p class="note">Unmarked speech gave no ID, right or wrong, in any of the prototype's 14 channel runs. Narrowband PESQ of marked against original is 4.07 (male) and 3.82 (female). PESQ barely hears phase, so trust your ears over it.</p>
+  </section>
+
+  <section aria-labelledby="h-how">
+    <h2 id="h-how">How it works</h2>
+    <div class="how">
+      <ol>
+        <li>sotto's pitch tracker follows the fundamental, F0. The sender tracks the 300-3000 Hz version of its own speech, which is what a receiver will hear, and marks only where that agrees with the full-band pitch.</li>
+        <li>Each harmonic <i>k</i> is mixed down by <i>k</i>·F0 and low-passed at 30 Hz, giving its slowly varying amplitude and phase.</li>
+        <li>For an odd harmonic and its even neighbours, the second phase difference ignores timing, delay and small pitch errors. The sender rotates the odd harmonic by at most 90° to set it to 0° (bit 0) or 180° (bit 1). The even harmonics stay as the reference.</li>
+        <li>Unvoiced slots carry nothing and the receiver treats them as erasures, so a voicing disagreement never slips the bit stream. The frame is 56 bits (base-40 callsign, tone byte, CRC-16) under a K=7 rate-1/2 code, whitened, spread over the slots and sent over and over.</li>
+      </ol>
+      <div class="diagram">
+        <svg viewBox="0 0 420 210" role="img" aria-label="Harmonic comb: odd harmonics in the data band are rotated, even ones are the reference">
+          <line x1="20" y1="170" x2="410" y2="170" stroke="var(--rule)" stroke-width="1.5" fill="none"/>
+          <rect x="66" y="30" width="300" height="140" fill="var(--one-soft)" stroke="none"/>
+          <text x="216" y="22" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="var(--muted)">data band 500-2600 Hz</text>
+          <g id="comb"></g>
+          <text x="20" y="190" font-family="JetBrains Mono, monospace" font-size="10" fill="var(--muted)">0</text>
+          <text x="404" y="190" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="10" fill="var(--muted)">3 kHz</text>
+          <rect x="20" y="198" width="10" height="8" fill="var(--one)"/>
+          <text x="34" y="205" font-family="Archivo, sans-serif" font-size="10" fill="var(--ink)">rotated (odd k)</text>
+          <rect x="130" y="198" width="10" height="8" fill="var(--zero)"/>
+          <text x="144" y="205" font-family="Archivo, sans-serif" font-size="10" fill="var(--ink)">reference (even k)</text>
+        </svg>
+      </div>
+    </div>
+    <p class="formula">D<sub>k</sub> = arg( z<sub>k+1</sub> · z<sub>k−1</sub> / z<sub>k</sub>² ) = ψ<sub>k+1</sub> − 2ψ<sub>k</sub> + ψ<sub>k−1</sub> &nbsp;→&nbsp; 0° or 180°</p>
+    <p>Natural speech leans D<sub>k</sub> toward 0°, which looks like a run of zero bits. Without the whitening, unmarked speech decoded into frames near the all-zero codeword and gave false IDs.</p>
+  </section>
+
+  <section aria-labelledby="h-limits">
+    <h2 id="h-limits">What it can't do yet</h2>
+    <ul class="plain">
+      <li>Pauses and unvoiced sounds carry nothing: about 40% of slots carry data, so the four bits per slot come to roughly 30-50 raw bits per second while someone talks.</li>
+      <li>The rotation has to be the full amount. At 60% strength the speech's own phase pattern leaks through and a repeater pushes bit errors past 15%; at 40% even a clean wire gives 25%.</li>
+      <li>The receiver re-reads everything it has heard each time, with zero-phase filters. A radio needs a causal tracker and filters, with about 50 ms of delay.</li>
+      <li>It has only been through simulated radios. The next step is an over-the-air test on 70 cm through the Pluto SDR.</li>
+    </ul>
+  </section>
+
+  <footer>Code: <a href="https://github.com/baitisj/sotto/tree/main/watermark"><code>watermark/</code></a> in baitisj/sotto: the Python prototype (harmonic.py, fec.py, fmchan.py) and its C port in <code>watermark/c</code>, which this page runs as watermark.wasm. Voices: LibriSpeech dev-clean speakers 251 and 3536 (CC BY 4.0).</footer>
+</main>
+
+<script type="module">
+import { loadWatermark, resampleTo8k, levelTo, FS, SLOT_S, NCODE, BANDS, CHANNELS } from "./watermark.js";
+
+const VOICES = {
+  "251": { url: "samples/v38/librispeech_251_m__original16.flac", label: "Male 251" },
+  "3536": { url: "samples/v38/librispeech_3536_f__original16.flac", label: "Female 3536" },
+};
+const MAX_S = 40;
+const PY = {   // watermark/run.py on the 8 kHz clips: [raw bit/s, raw bit errors %, ID seconds]
+  bandpass: { "251": [51, 3.1, 2.82], "3536": [46, 8.3, 3.58] },
+  simplex25: { "251": [49, 12.7, 3.58], "3536": [42, 14.0, 5.12] },
+  rpt40: { "251": [46, 10.8, 2.82], "3536": [41, 13.9, 4.35] },
+  rpt25: { "251": [44, 12.8, 3.58], "3536": [40, 17.9, 8.19] },
+  rptHot: { "251": [47, 15.4, 3.58], "3536": [41, 17.6, 5.38] },
+  rpt15: { "251": [37, 18.5, 6.14], "3536": [35, 17.3, 8.19] },
+  rpt10: { "251": [29, 20.7, 9.73], "3536": [29, 22.7, 6.14] },
+};
+
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const status = t => { $("status").textContent = t; };
+const pause = () => new Promise(r => setTimeout(r, 30));
+
+let wm = null, srcKey = "251", source = null, sourceName = "", marked = null, run = null, sweep = {};
+let own = null, ownName = "";
+const cacheVoice = {};
+
+// ------------------------------------------------------------------ step 1: audio
+async function decodeFile(buf) {
+  const ac = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 44100);
+  const ab = await ac.decodeAudioData(buf);
+  let x = ab.getChannelData(0);
+  if (ab.numberOfChannels > 1) {
+    const y = ab.getChannelData(1); x = Float32Array.from(x, (v, i) => 0.5 * (v + y[i]));
+  }
+  const max = Math.min(x.length, Math.round(MAX_S * ab.sampleRate));
+  return levelTo(resampleTo8k(x.subarray(0, max), ab.sampleRate));
+}
+async function loadVoice(key) {
+  if (!cacheVoice[key]) cacheVoice[key] = fetch(VOICES[key].url).then(r => {
+    if (!r.ok) throw new Error(`${VOICES[key].url}: HTTP ${r.status}`);
+    return r.arrayBuffer();
+  }).then(decodeFile);
+  return cacheVoice[key];
+}
+function setSource(x, name) {
+  stopAll();
+  source = x; sourceName = name; marked = null; run = null; bufs = null;
+  const ownMode = srcKey === "own";
+  $("rec").disabled = !ownMode || !navigator.mediaDevices?.getUserMedia;
+  $("file").disabled = !ownMode; $("file-label").classList.toggle("off", !ownMode);
+  $("clip-play").disabled = !source;
+  $("clip-note").textContent = source ? `${name}, ${(source.length / FS).toFixed(1)} s` : (ownMode ? `Record up to ${MAX_S} s, or open a file (the first ${MAX_S} s are used).` : "");
+  $("clipmsg").textContent = source ? "" : (ownMode ? "Record or open a file" : "");
+  $("embed").disabled = !source || !$("embed-on").checked;
+  $("run").disabled = !source;
+  embedState();
+  drawClip();
+  render();
+}
+async function chooseVoice(key) {
+  if (rec) return;
+  srcKey = key;
+  for (const b of ["251", "3536", "own"]) $("src-" + b).setAttribute("aria-pressed", b === key);
+  if (key === "own") { setSource(own, ownName); status(own ? "Embed an ID in step 2, or skip it and decode in step 3." : ""); return; }
+  status("Loading the voice…");
+  const x = await loadVoice(key);
+  if (srcKey !== key) return;
+  setSource(x, VOICES[key].label);
+  // the canned voices run straight through steps 2 and 3
+  if ($("embed-on").checked) await doEmbed();
+  await doDecode();
+}
+$("src-251").onclick = () => chooseVoice("251").catch(fail);
+$("src-3536").onclick = () => chooseVoice("3536").catch(fail);
+$("src-own").onclick = () => chooseVoice("own").catch(fail);
+
+$("file").onchange = async ev => {
+  const f = ev.target.files[0];
+  if (!f) return;
+  try {
+    status("Reading " + f.name + "…");
+    own = await decodeFile(await f.arrayBuffer()); ownName = f.name;
+    setSource(own, ownName);
+    status("Embed an ID in step 2, or skip it and decode in step 3.");
+  } catch (e) { fail(new Error(`Couldn't read ${f.name} as audio (${e.message}). WAV, FLAC, MP3 and Ogg work in most browsers.`)); }
+  ev.target.value = "";
+};
+
+// microphone: up to MAX_S seconds, raw (no echo cancelling, noise suppression or AGC)
+let rec = null;
+$("rec").onclick = async () => {
+  if (rec) { rec.stop(); return; }
+  try {
+    stopAll();
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    const ac = new AudioContext(), node = ac.createScriptProcessor(4096, 1, 1), chunks = [];
+    const srcN = ac.createMediaStreamSource(stream), t0 = performance.now();
+    let last = 0;
+    node.onaudioprocess = e => {
+      chunks.push(Float32Array.from(e.inputBuffer.getChannelData(0)));
+      const el = (performance.now() - t0) / 1000;
+      if (el - last > 0.2) { last = el; drawClip(chunks, el); $("clip-note").textContent = `recording ${el.toFixed(1)} s`; }
+      if (el > MAX_S) rec?.stop();
+    };
+    srcN.connect(node); node.connect(ac.destination);
+    $("rec").innerHTML = '<span class="rec-dot"></span>Stop';
+    for (const id of ["src-251", "src-3536", "file", "clip-play", "embed", "run"]) $(id).disabled = true;
+    $("file-label").classList.add("off");
+    source = null; marked = null; run = null; bufs = null;
+    embedState(); render();
+    $("clipmsg").textContent = "";
+    status("");
+    rec = {
+      stop: async () => {
+        if (!rec) return;
+        rec = null;
+        node.disconnect(); srcN.disconnect(); stream.getTracks().forEach(t => t.stop());
+        const n = chunks.reduce((a, c) => a + c.length, 0), x = new Float32Array(n);
+        let p = 0; for (const c of chunks) { x.set(c, p); p += c.length; }
+        const fs = ac.sampleRate; ac.close();
+        $("rec").textContent = "Record";
+        $("src-251").disabled = $("src-3536").disabled = false;
+        if (n < fs) { setSource(own, ownName); fail(new Error("That was under a second. Record again for a few seconds, with vowels.")); return; }
+        own = levelTo(resampleTo8k(x, fs)); ownName = "your recording";
+        setSource(own, ownName);
+        status("Embed an ID in step 2, or skip it and decode in step 3.");
+      },
+    };
+  } catch (e) { fail(new Error("The microphone isn't available (" + e.message + "). Open a recording with “Open a file” instead.")); }
+};
+
+// waveform of the step 1 audio (or the recording so far)
+function drawClip(chunks, seconds) {
+  const cv = $("clipwave"), r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  cv.width = Math.max(1, Math.round(r.width * dpr)); cv.height = Math.max(1, Math.round(r.height * dpr));
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, r.width, r.height);
+  let x = source, D;
+  if (chunks) {
+    const n = chunks.reduce((a, c) => a + c.length, 0); x = new Float32Array(n);
+    let p = 0; for (const c of chunks) { x.set(c, p); p += c.length; }
+    D = Math.max(MAX_S / 4, seconds);
+  }
+  if (!x || !x.length) return;
+  const W = r.width, H = r.height, cols = Math.max(1, Math.floor(W)), len = chunks ? Math.round(x.length * Math.min(1, seconds / D)) : x.length;
+  const total = chunks ? Math.round(x.length * D / seconds) : x.length;
+  let pk = 1e-6; for (let i = 0; i < len; i += 5) pk = Math.max(pk, Math.abs(x[i]));
+  g.fillStyle = css("--zero");
+  for (let c = 0; c < cols; c++) {
+    const a = Math.floor(c / cols * total), b = Math.min(len, Math.floor((c + 1) / cols * total));
+    if (a >= len) break;
+    let m = 0; for (let i = a; i < b; i++) m = Math.max(m, Math.abs(x[i]));
+    const h = m / pk * H * 0.46;
+    g.fillRect(c, H / 2 - h, 1, Math.max(1, 2 * h));
+  }
+}
+
+// ------------------------------------------------------------------ step 2: embed
+function settings() {
+  const code = parseInt($("code").value, 16);
+  const call = $("call").value.toUpperCase().replace(/[^A-Z0-9\/.\- ]/g, "").slice(0, 6) || "AG7EW";
+  return { mark: $("embed-on").checked, call, code: Number.isFinite(code) ? code & 255 : 0x5a,
+           band: +$("band").value, channel: $("channel").value };
+}
+function embedState() {
+  const on = $("embed-on").checked;
+  for (const id of ["call", "code"]) $(id).disabled = !on;
+  $("embed").disabled = !on || !source;
+  $("marked-play").disabled = $("dl-mark").disabled = !marked;
+  $("embed-note").textContent = !on ? "Skipped: step 3 decodes the audio as it is."
+    : marked ? `${marked.s.call} 0x${hex(marked.s.code)} in ${Math.round(100 * marked.share)}% of the slots (${(marked.ms / 1000).toFixed(1)} s).`
+    : source ? "Not embedded yet." : "";
+}
+function staleMark() { marked = null; run = null; bufs = null; stopAll(); embedState(); render(); }
+$("embed-on").onchange = staleMark;
+for (const id of ["call", "code"]) $(id).oninput = staleMark;
+$("band").onchange = staleMark;
+async function doEmbed() {
+  if (!source) return;
+  stopAll();
+  const s = settings();
+  $("embed-note").textContent = "Embedding…";
+  await pause();
+  const t0 = performance.now(), m = wm.mark(source, s.call, s.code, s.band);
+  marked = { ...m, s, ms: performance.now() - t0, share: m.used.reduce((a, b) => a + b, 0) / Math.max(1, m.used.length) };
+  run = null; bufs = null;
+  embedState(); render();
+}
+$("embed").onclick = () => doEmbed().catch(fail);
+
+// one-shot players for steps 1 and 2 (to hear them, or to play them into a radio)
+let clip = null;
+function playClip(x, btn, label) {
+  const was = clip && clip.btn === btn;
+  stopAll();
+  if (was || !x) return;
+  const a = audio(), b = a.createBuffer(1, x.length, FS), ch = b.getChannelData(0);
+  for (let i = 0; i < x.length; i++) ch[i] = Math.max(-1, Math.min(1, 2 * x[i]));
+  const s = a.createBufferSource(); s.buffer = b; s.connect(a.destination);
+  a.resume(); s.start();
+  const t0 = a.currentTime;
+  clip = { s, btn, label, t0, dur: x.length / FS };
+  btn.textContent = "Stop";
+  s.onended = () => { if (clip && clip.s === s) stopAll(); };
+  const step = () => {
+    if (!clip || clip.s !== s) return;
+    $("cliphead").style.left = (100 * Math.min(1, (a.currentTime - t0) / clip.dur)) + "%";
+    $("cliphead").hidden = false;
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+$("clip-play").onclick = () => playClip(source, $("clip-play"), "Play");
+$("marked-play").onclick = () => playClip(marked?.y, $("marked-play"), "Play marked");
+function stopAll() {
+  if (clip) { try { clip.s.stop(); } catch (e) {} clip.btn.textContent = clip.label; clip = null; }
+  $("cliphead").hidden = true;
+  stopAudio();
+}
+
+// ------------------------------------------------------------------ step 3: decode
+for (const [k, c] of Object.entries(CHANNELS)) $("channel").add(new Option(c.label, k));
+$("channel").value = "rpt40";
+$("run").onclick = () => doDecode().catch(fail);
+
+function fail(e) { console.error(e); status(e.message || String(e)); $("run").disabled = !source; }
+
+async function doDecode() {
+  if (!source) return;
+  const s = settings();
+  if (s.mark && !marked) await doEmbed();
+  stopAll();
+  $("run").disabled = true;
+  status("Sending and decoding…");
+  await pause();
+  const t0 = performance.now();
+  const heard = wm.channel(marked ? marked.y : source, s.channel, 1);
+  const rx = wm.receive(heard, s.band);
+  run = { x: source, s: { ...s, mark: !!marked, call: marked ? marked.s.call : s.call, code: marked ? marked.s.code : s.code },
+          marked, heard, rx, name: sourceName };
+  analyse(run);
+  $("run").disabled = false; $("play").disabled = false; $("dl-rx").disabled = false;
+  $("hear-mark").disabled = !marked;
+  if (!marked && hear === 1) setHear(2);
+  status(`Sent and decoded in ${((performance.now() - t0) / 1000).toFixed(1)} s. Press Play to hear it and watch the receiver.`);
+  bufs = null;
+  pos = dur(); playing = false;
+  render();
+}
+
+// raw bit errors against what the sender put in each slot
+function analyse(r) {
+  const nsub = r.rx.nsub;
+  r.cells = r.rx.slots.map(sl => {
+    const j = Math.round(sl.t / SLOT_S);
+    const sent = r.marked && r.marked.used[j] ? Array.from(r.marked.bits.subarray(j * nsub, j * nsub + nsub)) : null;
+    return { t: sl.t, soft: sl.soft, sent, event: sl.event };
+  });
+  let read = 0, wrong = 0;
+  for (const c of r.cells) if (c.sent) c.soft.forEach((v, b) => { if (v !== 0) { read++; wrong += (v < 0) !== !!c.sent[b]; } });
+  r.read = read; r.wrong = wrong;
+  r.markedShare = r.marked ? r.marked.used.reduce((a, b) => a + b, 0) / Math.max(1, r.marked.used.length) : null;
+  r.maxSoft = Math.max(1e-9, ...r.cells.flatMap(c => c.soft.map(Math.abs)));
+  // the log: first time the codeword is mostly heard, first CRC pass, first confirmation, later ones
+  const ev = r.rx.events, log = [];
+  const cov = ev.find(e => e.cover >= 0.8);
+  if (cov) log.push({ t: cov.t, html: `codeword ${Math.round(100 * cov.cover)}% heard: decoder starts trying all ${NCODE} starts` });
+  const g = ev.find(e => e.got);
+  if (g) log.push({ t: g.t, html: `CRC passes: <b>${esc(g.call)}</b> tone 0x${hex(g.code)}, quality ${g.quality.toFixed(2)}` });
+  const c = ev.find(e => e.confirmed);
+  if (c) {
+    const right = !r.marked || (c.call === r.s.call.trim() && c.code === r.s.code);
+    log.push({ t: c.t, html: `same frame again: <b>ID ${esc(c.call)} · 0x${hex(c.code)}</b>${r.marked ? (right ? " (what was sent)" : " (<b>not</b> what was sent)") : ""}` });
+    const more = ev.filter(e => e.confirmed && e.t > c.t).length;
+    if (more) log.push({ t: ev.filter(e => e.confirmed).pop().t, html: `confirmed ${more} more time${more > 1 ? "s" : ""} by the end` });
+  }
+  if (!g) log.push({ t: dur(r), html: r.marked ? "no frame decoded in this clip" : "nothing decoded: unmarked audio stays silent" });
+  r.log = log;
+}
+const hex = v => v.toString(16).toUpperCase().padStart(2, "0");
+const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const dur = (r = run) => r ? r.heard.length / FS : 0;
+
+// ------------------------------------------------------------------ audio
+let ac = null, bufs = null, srcs = [], gains = [], playing = false, pos = 0, t0 = 0, hear = 2;
+function audio() { if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)(); return ac; }
+function buffers() {
+  if (bufs) return bufs;
+  const a = audio();
+  bufs = [run.x, run.marked ? run.marked.y : run.x, run.heard].map(d => {
+    const b = a.createBuffer(1, d.length, FS), ch = b.getChannelData(0);
+    for (let i = 0; i < d.length; i++) ch[i] = Math.max(-1, Math.min(1, 2 * d[i]));   // +6 dB to play
+    return b;
+  });
+  return bufs;
+}
+function stopAudio() {
+  srcs.forEach(s => { try { s.stop(); } catch (e) {} }); srcs = [];
+  if (playing) { pos = now(); playing = false; }
+  $("play").textContent = "Play";
+}
+function now() { return playing ? Math.min(audio().currentTime - t0, dur()) : pos; }
+function startAt(t) {
+  const a = audio(), b = buffers();
+  srcs.forEach(s => { try { s.stop(); } catch (e) {} });
+  gains = b.map((_, k) => { const g = a.createGain(); g.gain.value = k === hear ? 1 : 0; g.connect(a.destination); return g; });
+  srcs = b.map((buf, k) => { const s = a.createBufferSource(); s.buffer = buf; s.connect(gains[k]); s.start(0, t); return s; });
+  t0 = a.currentTime - t;
+  playing = true;
+  $("play").textContent = "Pause";
+  requestAnimationFrame(tick);
+}
+$("play").onclick = () => {
+  if (!run) return;
+  if (playing) { stopAudio(); render(); return; }
+  audio().resume();
+  startAt(pos >= dur() - 0.05 ? 0 : pos);
+};
+function setHear(k) {
+  hear = k;
+  ["hear-orig", "hear-mark", "hear-rx"].forEach((id, i) => $(id).setAttribute("aria-pressed", i === k));
+  if (gains.length) {
+    const a = audio(), t = a.currentTime;
+    gains.forEach((g, i) => { g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(i === k ? 1 : 0, t + 0.015); });
+  }
+  render();
+}
+$("hear-orig").onclick = () => setHear(0);
+$("hear-mark").onclick = () => setHear(1);
+$("hear-rx").onclick = () => setHear(2);
+function tick() {
+  if (!playing) return;
+  const p = now();
+  if (p >= dur() - 0.01) { playing = false; pos = dur(); $("play").textContent = "Play"; }
+  render();
+  if (playing) requestAnimationFrame(tick);
+}
+const wrap = $("scope-wrap");
+wrap.addEventListener("pointerdown", ev => {
+  if (!run) return;
+  const r = wrap.getBoundingClientRect(), L = layout(r.width);
+  const t = Math.max(0, Math.min(1, (ev.clientX - r.left - L.x0) / L.w)) * dur();
+  if (playing) startAt(t); else { pos = t; render(); }
+});
+
+// ------------------------------------------------------------------ display
+function layout(W) { const x0 = 64; return { x0, w: Math.max(10, W - x0 - 10) }; }
+function render() {
+  if (!run) {
+    $("idcard").classList.remove("found");
+    $("idbig").textContent = "waiting";
+    $("idsub").textContent = source ? "Press Decode to run the receiver." : "Choose or record audio in step 1.";
+    $("log").innerHTML = ""; $("stats").innerHTML = ""; $("time").textContent = "0.0 / 0.0 s";
+    $("play").disabled = $("dl-rx").disabled = true;
+    const cv = $("scope"); cv.getContext("2d").clearRect(0, 0, cv.width, cv.height);
+    return;
+  }
+  const p = now(), D = dur();
+  $("time").textContent = `${p.toFixed(1)} / ${D.toFixed(1)} s`;
+  const ev = run.rx.events;
+  let cur = null;
+  for (const e of ev) { if (e.t <= p + 1e-9) cur = e; else break; }
+  const conf = ev.find(e => e.confirmed && e.t <= p + 1e-9);
+  const card = $("idcard");
+  card.classList.toggle("found", !!conf);
+  if (conf) {
+    $("idbig").textContent = `${conf.call} · 0x${hex(conf.code)}`;
+    $("idsub").textContent = `ID after ${conf.t.toFixed(2)} s of audio, quality ${conf.quality.toFixed(2)}, ${run.name}`;
+  } else {
+    const done = p >= D - 0.01 && !run.rx.events.some(e => e.confirmed);
+    $("idbig").textContent = done ? "no ID" : cur && cur.got ? `${cur.call}?` : "listening";
+    $("idsub").textContent = cur ? `${Math.round(100 * cur.cover)}% of the ${NCODE} coded bits heard${cur.cover >= 0.8 ? ", trying every start" : ""}` : "nothing heard yet";
+  }
+  $("log").innerHTML = run.log.map(l => `<li class="${l.t > p + 1e-9 ? "future" : ""}"><span>${l.t.toFixed(2)} s</span><span>${l.html}</span></li>`).join("");
+  const st = [];
+  if (run.marked) st.push(`<span>slots marked <b>${Math.round(100 * run.markedShare)}%</b></span>`);
+  if (run.read) st.push(`<span>raw bits read <b>${run.read}</b>, wrong <b>${(100 * run.wrong / run.read).toFixed(1)}%</b></span>`,
+                        `<span><b>${(run.read / D).toFixed(0)}</b> bit/s over the clip</span>`);
+  st.push(`<span>channel <b>${esc(CHANNELS[run.s.channel].label)}</b></span>`);
+  $("stats").innerHTML = st.join("");
+  draw(p, cur);
+}
+
+function draw(p, cur) {
+  const cv = $("scope"), r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const W = r.width, H = r.height;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  const C = { ink: css("--ink"), muted: css("--muted"), rule: css("--rule"), zero: css("--zero"), one: css("--one"),
+              good: css("--good"), bad: css("--bad"), scope: css("--scope") };
+  const D = dur(), { x0, w } = layout(W), X = t => x0 + t / D * w, nsub = run.rx.nsub;
+  const lanes = { wave: [8, 70], pitch: [86, 70], bits: [168, 70], ring: [254, 30] };
+  g.font = "10px " + css("--mono");
+  g.textBaseline = "middle";
+  const label = (t, y) => { g.fillStyle = C.muted; g.fillText(t, 8, y); };
+  // waveform of what the selected ear hears
+  const wav = [run.x, run.marked ? run.marked.y : run.x, run.heard][hear];
+  const [wy, wh] = lanes.wave;
+  label(["original", "marked", "heard"][hear], wy + wh / 2);
+  let pk = 1e-6; for (let i = 0; i < wav.length; i += 7) pk = Math.max(pk, Math.abs(wav[i]));
+  const col = Math.max(1, Math.floor(w));
+  for (let c = 0; c < col; c++) {
+    const a = Math.floor(c / col * wav.length), b = Math.floor((c + 1) / col * wav.length);
+    let m = 0; for (let i = a; i < b; i++) m = Math.max(m, Math.abs(wav[i]));
+    const h = m / pk * wh * 0.48, t = c / col * D;
+    g.fillStyle = hear === 0 ? C.zero : hear === 1 ? C.one : C.ink;
+    g.globalAlpha = t <= p ? 0.9 : 0.25;
+    g.fillRect(x0 + c, wy + wh / 2 - h, 1, Math.max(1, 2 * h));
+  }
+  g.globalAlpha = 1;
+  // pitch the receiver tracked (10 ms frames), 60-400 Hz log scale
+  const [py, ph] = lanes.pitch, fy = f => py + ph - (Math.log(f / 60) / Math.log(400 / 60)) * ph;
+  label("pitch", py + ph / 2);
+  g.strokeStyle = C.rule; g.lineWidth = 1;
+  for (const f of [100, 200]) { g.beginPath(); g.moveTo(x0, fy(f)); g.lineTo(x0 + w, fy(f)); g.stroke(); g.fillStyle = C.muted; g.fillText(f + "", x0 - 22, fy(f)); }
+  g.fillStyle = C.ink;
+  const pit = run.rx.pitch;
+  for (let i = 0; i < pit.length; i++) {
+    const t = (i * 80 + 40) / FS;
+    if (!pit[i] || t > p) continue;
+    g.fillRect(X(t) - 0.75, fy(Math.min(400, Math.max(60, pit[i]))) - 0.75, 1.5, 1.5);
+  }
+  // slot bits as the receiver first read them: one row per sub-band, high band on top
+  const [by, bh] = lanes.bits, rh = bh / nsub, sw = Math.max(1, SLOT_S / D * w - 0.5);
+  label("slot bits", by + bh / 2);
+  for (const c of run.cells) {
+    if (c.t + SLOT_S > p) continue;
+    for (let b = 0; b < nsub; b++) {
+      const v = c.soft[b];
+      if (!v) continue;
+      const y = by + (nsub - 1 - b) * rh;
+      g.globalAlpha = 0.25 + 0.75 * Math.min(1, Math.abs(v) / (0.6 * run.maxSoft));
+      g.fillStyle = v > 0 ? C.zero : C.one;
+      g.fillRect(X(c.t), y + 1, sw, rh - 2);
+      g.globalAlpha = 1;
+      if (c.sent && (v < 0) !== !!c.sent[b]) { g.strokeStyle = C.bad; g.lineWidth = 1.5; g.strokeRect(X(c.t) + 0.75, y + 1.75, Math.max(0.5, sw - 1.5), rh - 3.5); }
+    }
+  }
+  // the codeword the decoder is adding up: soft sum per grid position mod 124
+  const [ry, rh2] = lanes.ring, cw = w / NCODE;
+  label("codeword", ry + rh2 / 2);
+  if (cur) {
+    const mx = Math.max(1e-9, ...cur.ring.map(Math.abs));
+    for (let i = 0; i < NCODE; i++) {
+      const v = cur.ring[i];
+      if (!v) { g.strokeStyle = C.rule; g.lineWidth = 1; g.strokeRect(x0 + i * cw + 0.5, ry + 0.5, Math.max(0.5, cw - 1.5), rh2 - 1); continue; }
+      g.globalAlpha = 0.3 + 0.7 * Math.min(1, Math.abs(v) / mx);
+      g.fillStyle = cur.got ? (v > 0 ? C.good : C.bad) : C.muted;
+      const h = (rh2 - 2) * (0.35 + 0.65 * Math.min(1, Math.abs(v) / mx));
+      g.fillRect(x0 + i * cw, ry + rh2 - 1 - h, Math.max(0.5, cw - 1), h);
+      g.globalAlpha = 1;
+    }
+  } else {
+    for (let i = 0; i < NCODE; i++) { g.strokeStyle = C.rule; g.strokeRect(x0 + i * cw + 0.5, ry + 0.5, Math.max(0.5, cw - 1.5), rh2 - 1); }
+  }
+  // time axis and playhead over the time lanes
+  g.fillStyle = C.muted; g.textBaseline = "alphabetic";
+  const step = D > 24 ? 5 : D > 8 ? 2 : 1;
+  for (let t = 0; t <= D + 1e-9; t += step) g.fillText(t + " s", X(t) - (t ? 8 : 0), lanes.ring[0] - 4);
+  const conf = run.rx.events.find(e => e.confirmed);
+  if (conf) {
+    g.strokeStyle = C.good; g.setLineDash([3, 3]); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(X(conf.t), 4); g.lineTo(X(conf.t), lanes.bits[0] + lanes.bits[1]); g.stroke(); g.setLineDash([]);
+  }
+  g.strokeStyle = C.ink; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(X(p), 2); g.lineTo(X(p), lanes.bits[0] + lanes.bits[1] + 2); g.stroke();
+}
+window.addEventListener("resize", () => { render(); drawClip(); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => render());
+
+// ------------------------------------------------------------------ downloads
+function wavBlob(x) {
+  const n = x.length, b = new ArrayBuffer(44 + 2 * n), v = new DataView(b);
+  const s = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  s(0, "RIFF"); v.setUint32(4, 36 + 2 * n, true); s(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true); v.setUint32(24, FS, true); v.setUint32(28, 2 * FS, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  s(36, "data"); v.setUint32(40, 2 * n, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + 2 * i, Math.round(32767 * Math.max(-1, Math.min(1, x[i]))), true);
+  return new Blob([b], { type: "audio/wav" });
+}
+function download(x, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(wavBlob(x)); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+const fname = (n = run?.name) => (n || "clip").replace(/\.[a-z0-9]+$/i, "").replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 32);
+$("dl-mark").onclick = () => marked && download(marked.y, `${fname(sourceName)}-marked-${marked.s.call.trim()}-${hex(marked.s.code)}.wav`);
+$("dl-rx").onclick = () => run && download(run.heard, `${fname()}-${run.s.channel}.wav`);
+
+// ------------------------------------------------------------------ results table and sweep
+function pill(b) { const c = b < 8 ? "good" : b < 15 ? "warn" : "bad"; return `<span class="pill ${c}">${b.toFixed(1)}%</span>`; }
+function table() {
+  const rows = Object.keys(PY).map(k => {
+    const py = v => `<td><span class="num">${PY[k][v][2].toFixed(1)} s</span></td><td>${pill(PY[k][v][1])}</td>`;
+    const s = sweep[k];
+    const here = s ? `<td class="here"><span class="num">${s.id == null ? "none" : s.id.toFixed(1) + " s"}</span></td><td class="here">${s.ber == null ? "–" : pill(s.ber)}</td>`
+                   : `<td class="here"><span class="sub">–</span></td><td class="here"><span class="sub">–</span></td>`;
+    return `<tr><td>${CHANNELS[k].label}</td>${py("251")}${py("3536")}${here}</tr>`;
+  }).join("");
+  $("results").innerHTML = `<thead><tr><th>Channel</th><th>251 ID</th><th>251 bits wrong</th><th>3536 ID</th><th>3536 bits wrong</th>` +
+    `<th>Browser ID</th><th>Browser bits wrong</th></tr></thead><tbody>${rows}</tbody>`;
+}
+$("sweep").onclick = async () => {
+  if (!source) return;
+  $("sweep").disabled = true; sweep = {}; table();
+  const s = { ...settings(), mark: true };
+  const marked = wm.mark(source, s.call, s.code, s.band);
+  for (const k of Object.keys(PY)) {
+    $("sweep-note").textContent = `${sourceName}: ${CHANNELS[k].label}…`;
+    await pause();
+    const heard = wm.channel(marked.y, k, 1), rx = wm.receive(heard, s.band);
+    const r = { x: source, s: { ...s, channel: k }, marked, heard, rx };
+    analyse(r);
+    const c = rx.events.find(e => e.confirmed && e.call === s.call.trim() && e.code === s.code);
+    sweep[k] = { id: c ? c.t : null, ber: r.read ? 100 * r.wrong / r.read : null };
+    table();
+  }
+  $("sweep-note").textContent = `${sourceName}, marked with ${s.call} 0x${hex(s.code)}, ${BANDS[s.band].lo}-${BANDS[s.band].hi} Hz.`;
+  $("sweep").disabled = false;
+};
+table();
+
+// comb diagram: F0 = 130 Hz
+(function () {
+  const g = document.getElementById("comb"), f0 = 130, x = f => 20 + f / 3000 * 390;
+  let s = "";
+  for (let k = 1; k * f0 < 3000; k++) {
+    const f = k * f0, inband = f >= 500 && f <= 2600, h = 120 * Math.exp(-Math.pow((f - 600) / 900, 2)) + 18;
+    s += `<rect x="${(x(f) - 3).toFixed(1)}" y="${(170 - h).toFixed(1)}" width="6" height="${h.toFixed(1)}" fill="${inband && k % 2 ? "var(--one)" : "var(--zero)"}" opacity="${f < 300 ? 0.35 : 1}"/>`;
+  }
+  g.innerHTML = s;
+})();
+
+// ------------------------------------------------------------------ start
+try {
+  status("Loading the decoder…");
+  wm = await loadWatermark("watermark.wasm");
+  await chooseVoice("251");
+} catch (e) { fail(e); }
+</script>
+</body>
+</html>
