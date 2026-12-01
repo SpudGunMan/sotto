@@ -2,7 +2,7 @@
 #   make            build/libwm_core.so: sender, receiver, ID frame, FM channel (no pitch tracker;
 #                   python watermark/check_c.py compares it with the Python prototype)
 #   make full       build/libwm.so: the same plus sotto's encoder pitch tracker (wm_track.c);
-#                   run `make` in the repository root first (libsotto.a, build/codec2)
+#                   run `make` in the repository root first (libsotto.a; only libm since #206)
 #   make wasm       build/watermark.wasm (clang, wasm-ld and a wasm32-wasi sysroot, as c/wasm)
 #   make install    copies it to docs/watermark.wasm, the file the page loads
 #   make tables     rewrites wm_tables.h (numpy, scipy);  make check-tables fails if it is stale
@@ -25,7 +25,7 @@ build/libwm_core.so: wm.c wm.h wm_tables.h | build
 full: build/libwm.so
 build/libwm.so: wm.c wm_track.c wm.h wm_tables.h | build
 	$(CC) $(CFLAGS) $(SOTTO_DEFS) -I$(ROOT)/c -shared -o $@ wm.c wm_track.c \
-	  $(ROOT)/c/libsotto.a -L$(C2GEN)/src -Wl,-rpath,$(abspath $(C2GEN)/src) -lcodec2 -lm
+	  $(ROOT)/c/libsotto.a -lm
 
 # --- WebAssembly: wm.c, wm_track.c and sotto's encoder (c/sotto.c with the Codec 2 analysis it
 # calls); --gc-sections drops the rest

@@ -12,18 +12,53 @@
       Finds each transmission by correlating with what was sent, de-emphasises and band-limits
       it as a receiver does, and decodes each clip: raw bit errors and time to the ID. With
       --audio, a radio sent OUTDIR/marked_audio.wav and clean_audio.wav (plain speech, 48 kHz)
-      through its own transmit audio chain.
+      through its own transmit audio chain. Any 8 kHz WAV of the discriminator works (the
+      UV-380's FM tap too: its scale doesn't matter and an inverted one is turned over).
+      --tracker c takes the pitch track from the C port (watermark/c/build/libwm.so, `make` then
+      `make -C watermark/c full`), so the read needs only numpy and scipy: the hamlet bench
+      runner decodes there, as audio stays on hamlet.
 """
-import argparse, json, os, sys
+import argparse, ctypes, json, os, sys
 import numpy as np
-import soundfile as sf
 from scipy import signal
+try:
+    import soundfile as sf
+except ImportError:                 # the read needs only numpy and scipy (hamlet's bench runner)
+    sf = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import harmonic as hm, fmchan as fc, fec
 
 GAP = hm.FS          # 1 s between clips
+
+
+def wav_read(path):
+    """(float samples, rate), soundfile or else scipy (16-bit, 32-bit float or int)"""
+    if sf is not None:
+        return sf.read(path)
+    from scipy.io import wavfile
+    fs, x = wavfile.read(path)
+    if x.dtype.kind == "i":
+        x = x / float(np.iinfo(x.dtype).max + 1)
+    if x.ndim > 1:
+        x = x[:, 0]
+    return x.astype(float), fs
+
+
+def c_tracker():
+    """the C port's pitch tracker (sotto's encoder tracker, as the browser page uses): x -> (f0, voiced)"""
+    lib = ctypes.CDLL(os.path.join(HERE, "c", "build", "libwm.so"))
+    DP = np.ctypeslib.ndpointer(np.float64, flags="C")
+    BP = np.ctypeslib.ndpointer(np.uint8, flags="C")
+    lib.wm_pitch_track.argtypes = [DP, ctypes.c_int, DP, BP]
+
+    def track(x):
+        x = np.ascontiguousarray(x, float)
+        f0, v = np.zeros(len(x)), np.zeros(len(x), np.uint8)
+        lib.wm_pitch_track(x, len(x), f0, v)
+        return f0, v > 0
+    return track
 
 
 def prep(a):
@@ -71,19 +106,20 @@ def receiver_audio(d):
 
 def read(a):
     lay = json.load(open(a.layout))
-    d, fs = sf.read(a.rx)
+    track = c_tracker() if a.tracker == "c" else None
+    d, fs = wav_read(a.rx)
     assert fs == hm.FS
     d = d * 5000.0 / lay["dev"]                 # full scale 5000 Hz -> units of peak deviation
     d = d - np.mean(d)
     base = os.path.dirname(a.layout)
     if a.audio:
         # a radio transmitted the plain speech: find it in the de-emphasised audio
-        ref = signal.sosfilt(fc._voice_bp(hm.FS), sf.read(os.path.join(base, "marked_audio8k.wav"))[0])
-        refc = signal.sosfilt(fc._voice_bp(hm.FS), sf.read(os.path.join(base, "clean_audio8k.wav"))[0])
+        ref = signal.sosfilt(fc._voice_bp(hm.FS), wav_read(os.path.join(base, "marked_audio8k.wav"))[0])
+        refc = signal.sosfilt(fc._voice_bp(hm.FS), wav_read(os.path.join(base, "clean_audio8k.wav"))[0])
         dc = receiver_audio(d)
     else:
-        ref, _ = sf.read(os.path.join(base, "marked.wav"))
-        refc, _ = sf.read(os.path.join(base, "clean.wav"))
+        ref, _ = wav_read(os.path.join(base, "marked.wav"))
+        refc, _ = wav_read(os.path.join(base, "clean.wav"))
         dc = d
     p = hm.Params(nsub=lay["nsub"])
     code = fec.Code(nsub=p.nsub)
@@ -93,6 +129,11 @@ def read(a):
         c = signal.fftconvolve(dc, r[::-1], "valid")
         return c / np.sqrt(np.sum(r ** 2) * signal.fftconvolve(dc ** 2, np.ones(len(r)), "valid") + 1e-12)
     cm, cc = ncorr(ref), ncorr(refc)
+    if (-cm).max() > cm.max():
+        # an inverted discriminator (the UV-380's FM tap reads negative above the carrier);
+        # the watermark itself doesn't care, the search does
+        d, dc = -d, -dc
+        cm, cc = -cm, -cc
     best = np.maximum(cm, cc)
     used = np.zeros(len(best), bool)
     out = []
@@ -112,7 +153,7 @@ def read(a):
                 "clips": []}
         for cl in lay["clips"]:
             z = receiver_audio(seg)[cl["start"]:cl["start"] + cl["n"]]
-            R, est = hm.Receiver(z, p).read()
+            R, est = hm.Receiver(z, p, track(z) if track else None).read()
             tx = np.array(cl["slots"], bool)
             n = min(len(R), len(tx))
             ok = (np.abs(R[:n]).sum(1) > 0) & tx[:n]
@@ -146,6 +187,8 @@ def main():
     r.add_argument("rx")
     r.add_argument("layout")
     r.add_argument("--json")
+    r.add_argument("--tracker", choices=("python", "c"), default="python",
+                   help="c: the C port's pitch tracker (watermark/c/build/libwm.so), no pesq or c2sim")
     r.add_argument("--audio", action="store_true",
                    help="a radio sent marked_audio.wav / clean_audio.wav itself (its own pre-emphasis)")
     a = ap.parse_args()
