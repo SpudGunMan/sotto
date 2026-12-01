@@ -88,6 +88,13 @@ through the blowfang bench inbox on 441.850 MHz with an AG7EW ident.
 | Marked | 41 bit/s, 8.1% | 3.6 s, AG7EW | 42 bit/s, 11.0% | 4.1 s, AG7EW |
 | Unmarked control | 47% wrong | none | 45% wrong | none |
 
+Since 2026-11-27 the bench keeps audio captures on hamlet, so a capture is decoded there:
+`ota.py read RX.wav layout.json --tracker c` needs only numpy, scipy and `libwm.so`
+(`make lib && make -C watermark/c full`, libm only), and takes the pitch track from the C port.
+On a simulated inverted FM tap at about 30 dB it gives the same IDs as the Python tracker
+(3.6 s and 4.35 s). It accepts any 8 kHz WAV of the discriminator, including the UV-380's FM tap,
+whose scale doesn't matter and whose inversion is detected from the correlation sign.
+
 ## Run it
 
 The pitch tracker imports `sim/audio_race.py`, which needs `pesq`, and runs `c2sim`, so build
