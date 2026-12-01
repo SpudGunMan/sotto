@@ -88,6 +88,30 @@ through the blowfang bench inbox on 441.850 MHz with an AG7EW ident.
 | Marked | 41 bit/s, 8.1% | 3.6 s, AG7EW | 42 bit/s, 11.0% | 4.1 s, AG7EW |
 | Unmarked control | 47% wrong | none | 45% wrong | none |
 
+### A handheld's own receiver: the UV-380 FM tap (2026-12-01)
+
+The Pluto sent `marked.wav` (pre-emphasised, limited, 2.5 kHz peak deviation, AG7EW ident)
+on 441.850 MHz at several levels, then `clean.wav` (the control). The UV-380, at 0 W and
+receive only, recorded its discriminator through the FM tap module (`uv380.rx tap1c`, flat, DC
+coupled, inverted). The bench runner's `decode` steps turned the tap log into a WAV and ran
+`ota.py read --tracker c` on hamlet (jobs wmuv-j, wmuv-k and wmuv-l). RSSI is the UV-380's
+own reading.
+
+| Pluto gain | RSSI | 251 raw | 251 ID | 3536 raw | 3536 ID |
+|---|---|---|---|---|---|
+| -50 dB | -74 dBm | 49 bit/s, 11.9% | 4.4 s, AG7EW | 43 bit/s, 12.8% | 8.2 s, AG7EW |
+| -62 dB | -84 dBm | 46, 16.4% | 3.6 s | 40, 16.7% | 7.4 s |
+| -66 dB | -88 dBm | 40, 19.2% | 5.1 s | 36, 17.1% | 4.9 s |
+| -70 dB | -92 dBm | 37, 19.4% | 6.1 s | 33, 19.7% | 8.2 s |
+| -76 dB | -98 dBm | 22, 33.5% | none | 14, 29.2% | none |
+| Unmarked, -50 dB (3 runs) | -74 dBm | 48-50% wrong | none | 48% wrong | none |
+
+The ID comes through down to about -92 dBm. At -98 dBm the bit errors rise to about a third
+and no ID is decoded in either clip. Even with a strong signal the tap gives more errors than
+the IC-7100 to Pluto path (12% against 8-11%), and the female clip needs about twice as long.
+The residual against the sent audio is about -12 dB at -74 dBm, so the handheld's receive
+chain adds distortion of its own, beyond noise. None of the unmarked runs decoded an ID.
+
 Since 2026-11-27 the bench keeps audio captures on hamlet, so a capture is decoded there:
 `ota.py read RX.wav layout.json --tracker c` needs only numpy, scipy and `libwm.so`
 (`make lib && make -C watermark/c full`, libm only), and takes the pitch track from the C port.
@@ -111,7 +135,7 @@ python watermark/selftest.py                               # synthetic vowel, nu
 
 ## Next
 
-- A handheld's own receiver (UV-380 FM tap) and a real repeater.
+- A real repeater (the UV-380's own receiver is done, above: the ID holds to about -92 dBm).
 - A causal receiver: fixed-lag pitch tracking and causal heterodyne filters (about 50 ms delay).
 - Fewer audible changes for the same bits: choose among several equivalent codewords the one
   closest to the speech's own phases (wet-paper or syndrome-trellis coding), and weight the
