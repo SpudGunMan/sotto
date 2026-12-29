@@ -168,10 +168,10 @@ def test_low_snr_boost_beats_raw_ssb():
         assert boosted >= 0.60, f"{snr} dB: boosted STOI {boosted:.3f}"
 
 
-@pytest.mark.xfail(reason="SPEC C6 gate STOI >= 0.78 at 0/-3 dB: not reached (about 0.63-0.64); even clean "
-                          "oracle cues give 0.77 through the parametric synthesiser (c6_synth/README.md)",
+@pytest.mark.xfail(reason="long-term target STOI >= 0.78 at 0/-3 dB (SPEC.md note): about 0.63-0.64 now; even "
+                          "clean oracle cues give 0.77 through the parametric vocoder (c6_synth/README.md)",
                    strict=False)
-def test_spec_gate_stoi():
+def test_stoi_long_term_target():
     cur = snr_curve()
     assert cur[0.0][1] >= 0.78 and cur[-3.0][1] >= 0.78
 

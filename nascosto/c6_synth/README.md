@@ -51,12 +51,16 @@ spelling. Channel: 300-2700 Hz band-pass, in-band AWGN against mean TX power (C4
 
 - **WER gate (<= 10% at 0 and -3 dB): met** with oracle phonemes. Raw SSB crosses 15% WER near
   +5 dB; boosted stays under 10% down to -6 dB, so the WER gain is more than 11 dB.
-- **STOI gate (>= 0.78): not met** (0.61-0.63). The ceiling is the parametric synthesiser, not the
+- **STOI (>= 0.78): a long-term target, not the gate** (Jeff, 2026-12-29: C6 is judged on WER
+  plus a STOI gain over raw SSB; note in `../SPEC.md`). Measured 0.61-0.63. The ceiling is the parametric synthesiser, not the
   phonemes: sotto resynthesis of the *clean* clips with clean parameters scores 0.85, and C6 fed
   clean oracle cues at 0 dB scores 0.77. With noisy cues the band envelopes are the loss (clean
   `rk` alone lifts 0.57 to 0.69 on 4 clips). STOI also never rewards the phonemes' main gift:
   speech rendered from phoneme ids at the voice's own pace has WER 6% and STOI 0.32, because STOI
-  needs the talker's exact timing. `tests/test_c6_synth.py::test_spec_gate_stoi` is an xfail.
+  needs the talker's exact timing. `tests/test_c6_synth.py::test_stoi_long_term_target` is an xfail.
+- **A neural vocoder may do better.** The limit is the underlying parametric vocoder, so a neural
+  vocoder (in place of sotto's sinusoidal synthesiser, or as a post-stage on its parameters) is the
+  most likely route to STOI 0.78.
 - C7's synthesized phrases (Flite and eSpeak voices only): 0 dB STOI 0.644 -> 0.673, WER 92.9% ->
   30.3% (the recogniser scores 21.5% on these voices clean).
 - Adding the voice's out-of-band bands to the analog path lifted STOI by 0.03 but cost 8 WER
