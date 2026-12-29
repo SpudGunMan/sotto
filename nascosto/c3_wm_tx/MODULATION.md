@@ -11,6 +11,8 @@ There are two layouts, and the number of bits in a slot says which one it has:
 | Version 1 | A, B | 4, 2 | Odd harmonics, each against the two beside it. Most of this file. |
 | Version 2 | H | 48 | Every harmonic from 600 to 2700 Hz, against the one below it. [Next section](#layout-version-2). |
 
+The hiss, a second carrier that can go on top of any of them, has its own page: [HISS.md](HISS.md).
+
 Jeff picked version 2 on 2026-12-28. Version 1 stays readable. Anything a receiver may rely on changes
 only with a new version number.
 

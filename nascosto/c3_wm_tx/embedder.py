@@ -13,6 +13,7 @@ import numpy as np
 from nascosto.contracts import SAMPLE_RATE_HZ, WM_SLOT_SAMPLES_16K, WmSlotTx
 
 from . import dsp, pitch
+from .hiss import BITS as HISS_BITS, Hiss
 from .layout import BITS_V2, angles_v2, carriers
 
 SLOT = WM_SLOT_SAMPLES_16K
@@ -22,6 +23,7 @@ GLIDE = 1.0                        # share of a slot the angle takes to move bet
 KMAX = 42                          # 2700 Hz at the lowest pitch
 
 SlotSource = Callable[[int], "WmSlotTx | None"]
+HissSource = Callable[[int], "np.ndarray | None"]
 
 
 class PitchPath:
@@ -110,14 +112,18 @@ class StreamingEmbedder:
     sample n is input sample n, marked.
 
     source(slot_idx) is asked, in order, for the bits of each slot that can be marked. It may
-    return None, or a slot with voiced False or n_bits 0, to leave that slot alone."""
+    return None, or a slot with voiced False or n_bits 0, to leave that slot alone.
+
+    hiss(slot_idx), if given, is asked for the 120 bits of every slot's hiss (hiss.py, HISS.md), voiced
+    or not, or None for a slot without. It goes on top of whatever the slot's own bits do to the voice."""
 
     #: most samples push() can be behind (16 kHz)
     DELAY = 2 * (dsp.SLOT8 // 2 + dsp.SLOT8 + dsp.HALF + pitch.HOP
                  + pitch.LAG * pitch.HOP + pitch.REACH + 80) + 32
 
-    def __init__(self, source: SlotSource) -> None:
+    def __init__(self, source: SlotSource, hiss: HissSource | None = None) -> None:
         self.source = source
+        self.hiss = Hiss(hiss) if hiss else None
         self.dec = dsp.Fir(dsp.DECIMATE, 2)
         self.path = PitchPath(gate=True)
         self.x = np.zeros(SLOT)                   # 16 kHz input from sample self.xs
@@ -152,6 +158,8 @@ class StreamingEmbedder:
         return y[:len(y) - (self.sent - self.pushed)] if self.sent > self.pushed else y
 
     def _run(self, pcm: np.ndarray, end: bool) -> np.ndarray:
+        if self.hiss:
+            self.hiss.push(np.concatenate([pcm, np.zeros(Hiss.LEAD)]) if end else pcm)
         self.x = np.concatenate([self.x, pcm])
         x8 = self.dec.push(pcm)
         self.x8 = np.concatenate([self.x8, x8])
@@ -165,6 +173,8 @@ class StreamingEmbedder:
                 break
             out.append(self._slot())
         y = np.concatenate(out) if out else np.zeros(0)
+        if self.hiss:
+            y = self.hiss.add(y)
         self.sent += len(y)
         return y
 
@@ -233,15 +243,20 @@ class PitchPhaseEmbedder:
     """The PhaseEmbedder contract: pcm in, marked pcm of the same length out."""
 
     def embed(self, pcm: np.ndarray, slots: Sequence[WmSlotTx],
-              sr: int = SAMPLE_RATE_HZ) -> np.ndarray:
+              sr: int = SAMPLE_RATE_HZ, hiss: np.ndarray | None = None) -> np.ndarray:
         """Mark pcm with the bits of slots (any order, matched by slot_idx). marked() then says
-        which slots carry them: a slot that isn't safely voiced is left as spoken."""
+        which slots carry them: a slot that isn't safely voiced is left as spoken.
+
+        hiss, if given, holds the hiss's bits, [slots from the first, 120]; slots past its end get none."""
         _check(sr)
         by_idx = {}
         for s in slots:
             s.validate()
             by_idx[s.slot_idx] = s
-        st = StreamingEmbedder(by_idx.get)
+        if hiss is not None and np.shape(hiss)[1:] != (HISS_BITS,):
+            raise ValueError(f"hiss bits must be [slots, {HISS_BITS}], got {np.shape(hiss)}")
+        st = StreamingEmbedder(by_idx.get, None if hiss is None else
+                               lambda j: hiss[j] if j < len(hiss) else None)
         y = np.concatenate([st.push(pcm), st.flush()])
         self._marked = st.marked[:len(pcm) // SLOT]
         return y.astype(np.float32)
