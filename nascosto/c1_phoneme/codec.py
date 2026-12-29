@@ -10,7 +10,7 @@ adds up. The settings are not in the bytes; both ends must use the same ones:
            "none"  no lengths; the receiver gets the start of each packet and guesses the rest
   packet_bytes   None: one stream, smallest, but everything after a lost block is lost
                  N: packets of exactly N bytes, each readable alone. unpack() takes N zero bytes as
-                 a lost packet, so a receiver must put zeros in place of blocks that failed.
+                 a lost packet, so a receiver must put zeros in place of what failed.
   order    2..5: how many symbols the predictor looks at (2 = the spec's bigram)
 
 Symbols survive exactly at every setting. Times are given relative to the utterance. The confidence

@@ -27,7 +27,7 @@ from . import timeline
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # PocketSphinx places phone starts this much before the hand labels of the TIMIT sample
-# (median over 4,117 matching phones in 160 sentences; tools/measure_align.py)
+# (median over the matching phones of its 160 sentences; tools/measure.py --timit)
 ALIGNER_BIAS_MS = 8
 PAD_MS = 250
 _ARPA = {"AX": "AH", "AXR": "ER", "IX": "IH", "DX": "T", "Q": "T"}     # to PocketSphinx's phones

@@ -20,6 +20,7 @@ from nascosto.c1_phoneme.codec import TIMINGS
 from nascosto.c1_phoneme.coder import TOTAL, Decoder, Encoder
 from nascosto.c1_phoneme.model import MAX_ORDER, tables
 from nascosto.c1_phoneme.recognizer import Heard, _Placer
+from nascosto.c1_phoneme.spelling import spell
 from nascosto.contracts import PHONEME_SYMBOLS, PhonemeEvent, PhonemeFrontend
 
 CLIPS = reference_events()
@@ -201,6 +202,28 @@ def test_two_symbol_phones_and_silences():
     assert got == [("^", 0, 100), ("t", 100, 40), ("ʃ", 140, 40), ("ˈ", 180, 1), ("e", 180, 60), ("ɪ", 240, 60),
                    ("s", 300, 100), (",", 400, 250), (" ", 650, 1), ("ɪ", 650, 350), ("$", 1000, 1)][:9] + got[9:]
     assert S.to_phones(word) == ["CH", "EY", "S", "IH"]
+
+
+def test_spelling_puts_marks_back_and_keeps_the_phones():
+    right = marks = 0
+    for name in ("libri_777_m", "libri_652_m"):
+        want = ids(CLIPS[name])
+        el = [e for e in timeline.parse(want) if not e.is_break]
+        got = spell([], [tuple(want[e.a:e.b]) for e in el], [False] * len(el))
+        flat = [i for m, p in got for i in (*m, *p)]
+        assert S.fold(S.to_phones(flat)) == S.fold(S.to_phones(want))
+        at = 0
+        for (m, _), e in zip(got, el):
+            before, at = want[at:e.a], e.b
+            right += (S.STRESS1 in m) == (S.STRESS1 in before)
+            marks += 1
+    assert right / marks > 0.95
+
+
+def test_phones_that_would_run_together_keep_a_space():
+    t, sh = (S.ID["t"],), (S.ID["ʃ"],)
+    got = spell([S.BOS, S.ID["æ"]], [t, sh, (S.ID["i"],)], [False] * 3)
+    assert got[1][0][:1] == (S.SPACE,)
 
 
 def test_phone_scoring():

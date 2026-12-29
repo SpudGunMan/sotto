@@ -167,14 +167,18 @@ def main():
             todo["timit"] = [(x, p) for x, _, p in spoken[::2]]
         for k, v in todo.items():
             t0 = time.time()
-            r = compare([(p, phones(recognizer.recognize(rec, x))) for x, p in v])
-            r["cpu_per_second"] = round((time.time() - t0) / sum(len(x) / 16000 for x, _ in v), 2)
+            heard = [recognizer.recognize(rec, x) for x, _ in v]
+            secs = sum(len(x) / 16000 for x, _ in v)
+            r = compare([(p, phones(ev)) for (_, p), ev in zip(v, heard)])
+            r["work_per_second"] = round((time.time() - t0) / secs, 2)
+            r["bps_15ms"], r["bps_none"] = (round(sum(8 * len(TokenCodec(timing=t).pack(ev)) for ev in heard) / secs, 1)
+                                            for t in ("15ms", "none"))
             res[f"{m} {k}"] = r
             rows.append([cls.__name__, TITLE.get(k, "TIMIT sample (hand labels)"), r["per"], "{} to {}".format(*r["per_95"]),
-                         r["phones"], f"{r['S']}/{r['D']}/{r['I']}", r["start_median_ms"], r["start_abs_median_ms"], r["cpu_per_second"]])
+                         r["phones"], f"{r['S']}/{r['D']}/{r['I']}", r["start_median_ms"], r["start_abs_median_ms"], r["work_per_second"], r["bps_15ms"], r["bps_none"]])
     if rows:
         table(["recognizer", "speech", "phone errors, %", "95% range", "phones", "wrong/missed/added", "median start error, ms",
-               "median size of error, ms", "s of work per s"], rows)
+               "median size of error, ms", "s of work per s", "bps at 15 ms", "bps, no timing"], rows)
     if a.json:
         with open(a.json, "w") as f:
             json.dump(res, f, indent=1)

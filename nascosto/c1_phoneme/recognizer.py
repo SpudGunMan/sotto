@@ -13,7 +13,8 @@ licence. Each class takes the folder that the model's archive unpacks to.
 
 A recognizer says roughly when it heard each phone. `_Placer` then puts the phone boundaries
 where the spectrum changes, weighed against each phone's usual length (model.py), and gives
-silences to breaks. SPDX-License-Identifier: MIT
+silences to breaks. Models that hear only phones get word spaces and stress from spelling.py.
+SPDX-License-Identifier: MIT
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from tts.phones import from_arpabet
 
 from . import symbols as S
 from . import timeline
+from .spelling import spell
 from .model import features, tables
 
 HOP = SAMPLE_RATE_HZ // 100
@@ -60,8 +62,9 @@ class _Placer:
     HOLD = 3                    # phones kept back until more is heard
     SILENCE, SILENCE_MS = 0.3, 120      # quiet: this far up from the noise floor to the speech level
 
-    def __init__(self, spread_ms: float):
-        self.spread = spread_ms
+    def __init__(self, spread_ms: float, bare: bool = False):
+        self.spread, self.bare = spread_ms, bare        # bare: the model gives no stress or spaces
+        self.sent: list[int] = []
         self.pcm = np.zeros(0, np.float32)
         self.items: list[Heard] = []
         self.t0, self.begun = 0, False
@@ -179,6 +182,11 @@ class _Placer:
                 starts[k] = s[j] * 10
                 ends[k] = (s[j + 1] if j + 1 < len(m) else b) * 10
         n = len(items) - keep
+        if self.bare and items:
+            pause = [False] + [starts[k] > ends[k - 1] for k in range(1, len(items))]
+            pause[0] = self.begun and starts[0] > self.t0
+            items = [h._replace(marks=m, ids=i) for h, (m, i) in
+                     zip(items, spell(self.sent, [h.ids for h in items], pause))]
         ids, stops, confs, t = [], [], [], self.t0
         for k in range(n):
             h, marks = items[k], list(items[k].marks)
@@ -206,7 +214,8 @@ class _Placer:
             stops.append(max(t, len(self.pcm) * 1000 // SAMPLE_RATE_HZ))
             confs.append(255)
         out = timeline.build(ids, timeline.parse(ids), stops, self.t0, confs)
-        self.t0, self.items = t, items[n:]
+        self.t0, self.items = t, self.items[n:]
+        self.sent = (self.sent + ids)[-4:]
         return out
 
 
@@ -214,10 +223,11 @@ class _Base:
     spread_ms = 25.0            # how far a reported start is usually off
     lead_ms = 0.0               # how much later than its start a phone is reported; measured on
                                 # data/duration_clips.json, as was _Placer.SILENCE
+    bare = False                # the model gives phones with no stress marks or word spaces
     tail_ms = 0                 # silence fed at the end so that the last sounds come out
 
     def reset(self) -> None:
-        self._place = _Placer(self.spread_ms)
+        self._place = _Placer(self.spread_ms, self.bare)
         self._start()
 
     def accept(self, pcm: np.ndarray) -> list[PhonemeEvent]:
@@ -245,6 +255,7 @@ class CtcPhones(_Base):
     A phone comes out at most (step + ahead) * 10 ms after it was said, plus what _Placer holds.
     """
     ALIAS = {"g": "ɡ"}
+    bare = True
 
     def __init__(self, folder: str, back: int = 400, step: int = 32, ahead: int = 64, threads: int = 2):
         import kaldi_native_fbank
@@ -337,6 +348,7 @@ class _Sherpa(_Base):
 class TinyPhones(_Sherpa):
     """The zh-en 3M keyword spotter of the sherpa-onnx project, decoded as a phone recognizer."""
     lead_ms = 110.0
+    bare = True                 # it does give stress, but no word spaces
 
     def __init__(self, folder: str, threads: int = 2):
         import sherpa_onnx
@@ -362,8 +374,7 @@ class TinyPhones(_Sherpa):
         for t, a in zip(tok[self._seen:n], at[self._seen:n]):
             if re.fullmatch(r"[A-Z]{1,2}[012]?", t):                    # the rest is Mandarin
                 ids = stts_ref.ipa_to_ids(stts_frontend.word_ipa([from_arpabet(t)]))[0][1:-1]
-                marks = tuple(i for i in ids if i in S.STRESS)
-                out.append(Heard(marks, tuple(i for i in ids if i not in S.STRESS), 1000 * a - self.lead_ms))
+                out.append(Heard((), tuple(i for i in ids if i not in S.STRESS), 1000 * a - self.lead_ms))
         self._seen = n
         return out
 
