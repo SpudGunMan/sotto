@@ -219,3 +219,86 @@ def test_soft_values_carry_information(gate_rows):
     above what 20% hard errors would give with ideal soft values (about 0.28 bit)."""
     for r in gate_rows:
         assert r["mi_per_read_bit"] >= 0.3, r
+
+
+# ---- layout version 2 (Mode H), read from C3's own sender ----
+
+MODE_H = 48
+
+
+@pytest.fixture(scope="module")
+def mode_h_clean():
+    """libri_3081_f marked by C3 (treble lift + embedder), C4 crystal filter at both ends,
+    20 dB, 37 Hz off tune."""
+    from nascosto.c5_wm_rx.bench import channel, mark_v2
+    x = B.load_clip("libri_3081_f")
+    y, sent = mark_v2(x, 11)
+    ych, _ = channel(y, ChannelConfig(snr_db=20.0, cfo_hz=37.0, filter_preset="ssb_crystal8",
+                                      fading_profile="none", seed=11))
+    rx = WmReceiver()
+    slots, cues = rx.demodulate(ych, 16000, MODE_H)
+    return sent, slots, cues, rx.last
+
+
+def test_mode_h_meets_the_contract(mode_h_clean):
+    from nascosto.c5_wm_rx.demod2 import sent_places
+    _, slots, cues, _ = mode_h_clean
+    assert slots and cues
+    for s in slots:
+        s.validate()
+        assert s.n_bits in (0, MODE_H)
+        if s.n_bits:
+            on = {i for i, q in enumerate(s.llr) if q}
+            assert on <= set(sent_places(s.f0_hz)), s.slot_idx
+
+
+def test_mode_h_clean_link(mode_h_clean):
+    """Blind timing within a 16th of a slot, and few errors on a clean link."""
+    sent, slots, _, last = mode_h_clean
+    sc = B.score_v2(sent, slots)
+    assert abs(last["info"]["offset"]) <= 32, last["info"]
+    assert sc["coverage"] >= 0.9, sc
+    assert sc["ber"] <= 0.06, sc
+
+
+@pytest.fixture(scope="module")
+def mode_h_rows():
+    rows = []
+    for cid in GATE_CLIPS:
+        rows += B.evaluate_v2(cid, (0.0, 3.0), (-80.0, 50.0), "ssb_crystal8", 11)
+    return rows
+
+
+def test_mode_h_blind_timing(mode_h_rows):
+    for r in mode_h_rows:
+        assert abs(r["offset"]) <= 32, r
+
+
+def test_mode_h_information(mode_h_rows):
+    """What a perfect code could carry from the int8 LLRs, bits per second of the whole clip.
+    C3 measured 17 / 24 bit/s at 0 / 3 dB (eight clips, 20 Hz off tune) with the slot timing
+    handed to its reader; these two clips read 17 to 43 bit/s blind."""
+    for snr, lim in ((0.0, 14.0), (3.0, 20.0)):
+        v = [r["mi_bit_per_s"] for r in mode_h_rows if r["snr"] == snr]
+        assert np.mean(v) >= lim and min(v) >= 0.6 * lim, (snr, v)
+    for r in mode_h_rows:
+        assert r["mi_per_read_bit"] >= 0.3, r
+
+
+def test_mode_h_cues_take_off_the_treble_lift():
+    """Mode H lifts the treble before marking; its cues take the lift off again."""
+    from nascosto.c3_wm_tx.lift import TrebleLift
+    from nascosto.c5_wm_rx.cues import extract_cues
+    x = B.load_clip("libri_3081_f")[:16000 * 4]
+    xl = TrebleLift().push(x)
+    plain = extract_cues(x, tr.track(x))
+    T = tr.track(xl)
+    took = extract_cues(xl, T, lift=True)
+    kept = extract_cues(xl, T, lift=False)
+    inb = (KFREQ >= 300) & (KFREQ <= 2700)
+
+    def gap(a, b):
+        d = [np.abs(np.subtract(p.rk_db, q.rk_db))[inb].mean()
+             for p, q in zip(a, b) if p.voiced_prob > 0.5 and q.voiced_prob > 0.5]
+        return float(np.mean(d))
+    assert gap(took, plain) < 0.5 * gap(kept, plain), (gap(took, plain), gap(kept, plain))

@@ -11,6 +11,7 @@ from nascosto.contracts import AnalogCue, WmSlotRx
 from . import tracker as tr
 from .cues import extract_cues
 from .demod import DEC, SLOT, Demod, Params, to_llr_q
+from .demod2 import BITS_V2, Demod2, Params2, to_llr_q2
 
 
 class WmReceiver:
@@ -21,8 +22,11 @@ class WmReceiver:
 
     def __init__(self, params: Params | None = None, df_max: float = tr.DF_MAX,
                  alias_check: bool = True, alias_ratio: float = 0.6,
-                 alias_margin: float = 0.02):
+                 alias_margin: float = 0.02, params2: Params2 | None = None,
+                 alias_margin2: float = 0.05):
         self.p = params or Params()
+        self.p2 = params2 or Params2()
+        self.alias_margin2 = alias_margin2
         self.alias_margin = alias_margin
         self.alias_ratio = alias_ratio
         self.df_max = df_max
@@ -38,10 +42,12 @@ class WmReceiver:
                    bits_per_slot: int = 4) -> tuple[list[WmSlotRx], list[AnalogCue]]:
         if sr != tr.SR:
             raise ValueError("C5 runs at 16 kHz")
-        if bits_per_slot not in (2, 4):
-            raise ValueError("bits_per_slot must be 2 or 4")
+        if bits_per_slot not in (2, 4, BITS_V2):
+            raise ValueError(f"bits_per_slot must be 2, 4 or {BITS_V2}")
         x = np.asarray(pcm_rx, float)
         T = tr.track(x, sr, df_max=self.df_max)
+        if bits_per_slot == BITS_V2:
+            return self._demodulate_v2(x, T)
         d, soft, lay, info = self._read(T, bits_per_slot)
         if self.alias_check:
             T, d, soft, lay, info = self._resolve_alias(x, T, d, soft, lay, info, bits_per_slot)
@@ -61,6 +67,57 @@ class WmReceiver:
         cues = extract_cues(x, T)
         self.last = {"track": T, "info": info, "soft": soft, "df": T.df, "layout": lay}
         return slots, cues
+
+    def _demodulate_v2(self, x, T):
+        """Layout version 2 (Mode H): 48 places a slot, 0 where nothing was sent."""
+        d = Demod2(T, self.p2)
+        L, lay, info = d.read()
+        if self.alias_check:
+            T, d, L, lay, info = self._resolve_alias_v2(x, T, d, L, lay, info)
+        llr = to_llr_q2(L, self.p2.erase_nats)
+        snr_fr = T.snr_fr
+        slots = []
+        for j, (v, f, vp) in enumerate(lay):
+            a = j * SLOT + info["offset"]
+            fr = slice(max(a, 0) // tr.HOP, max(a + SLOT, 0) // tr.HOP)
+            snr = float(np.mean(snr_fr[fr])) if len(snr_fr[fr]) else -30.0
+            vq = int(np.clip(round(vp * 255), 0, 255))
+            if v:
+                slots.append(WmSlotRx(j, vq, BITS_V2, tuple(int(q) for q in llr[j]), float(f),
+                                      float(T.df), snr))
+            else:
+                slots.append(WmSlotRx(j, vq, 0, (), 0.0, float(T.df), snr))
+        cues = extract_cues(x, T, lift=True)
+        self.last = {"track": T, "info": info, "soft": L, "df": T.df, "layout": lay, "demod": d}
+        return slots, cues
+
+    def _resolve_alias_v2(self, x, T, d, L, lay, info):
+        """A tuning error read one pitch off counts harmonics one off: the references then land
+        on the wrong pair and stop agreeing with the data's pulse phase. Try df +- median pitch
+        when the comb found it nearly as likely, and keep the count whose references agree."""
+        v = T.vprob > 0.5
+        if v.sum() < 10:
+            return T, d, L, lay, info
+        fmed = float(np.median(T.f0[v]))
+        best = (info["ref_agreement"], T, d, L, lay, info)
+        base = info["ref_agreement"]
+        for s in (-1, 1):
+            df2 = T.df + s * fmed
+            if abs(df2) > self.df_max:
+                continue
+            if T.dscore is not None:
+                sc = np.interp(df2, T.dfs, T.dscore)
+                lo = np.median(T.dscore)
+                if (sc - lo) < self.alias_ratio * (T.dscore.max() - lo):
+                    continue
+            T2 = tr.track(x, tr.SR, df_init=df2)
+            d2 = Demod2(T2, self.p2)
+            L2, lay2, info2 = d2.read()
+            if info2["ref_agreement"] > best[0] + self.alias_margin2:
+                best = (info2["ref_agreement"], T2, d2, L2, lay2, info2)
+        best[5]["alias_ref_agreement"] = round(float(best[0]), 3)
+        best[5]["alias_base"] = round(float(base), 3)
+        return best[1:]
 
     def _resolve_alias(self, x, T, d, soft, lay, info, nbits):
         """(f, df) and (f, df -+ f) give the same partials with k off by one. Only odd k carry

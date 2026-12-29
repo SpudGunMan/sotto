@@ -6,14 +6,20 @@
 from nascosto.c5_wm_rx import WmReceiver
 
 rx = WmReceiver()
-slots, cues = rx.demodulate(pcm16k, 16000, bits_per_slot=4)   # list[WmSlotRx], list[AnalogCue]
+slots, cues = rx.demodulate(pcm16k, 16000, bits_per_slot=48)  # Mode H; 4 or 2 for Mode A or B
 rx.last["df"], rx.last["info"]                                 # what it estimated
 ```
 
-It reads layout version 1 of [`c3_wm_tx/MODULATION.md`](../c3_wm_tx/MODULATION.md) (on the C3
-branch until C3 merges): slot grid of 512 samples, `D_k = arg(z_{k+1} z_{k-1} / z_k^2)` = 0 deg for
-bit 0 and 180 deg for bit 1 on odd `k >= 3`, harmonic `k` carrying bit `((k - 1) / 2) mod n_bits`,
-Mode A 500-2600 Hz, Mode B 900-2000 Hz.
+It reads both layouts of [`c3_wm_tx/MODULATION.md`](../c3_wm_tx/MODULATION.md), and
+`bits_per_slot` says which:
+
+- **Layout version 2, Mode H (48).** Two bits on every harmonic from 600 to 2700 Hz, each read
+  against the harmonic below it. See [Layout version 2](#layout-version-2-mode-h) below.
+- **Layout version 1, Modes A (4) and B (2).** Slot grid of 512 samples,
+  `D_k = arg(z_{k+1} z_{k-1} / z_k^2)` = 0 deg for bit 0 and 180 deg for bit 1 on odd `k >= 3`,
+  harmonic `k` carrying bit `((k - 1) / 2) mod n_bits`, Mode A 500-2600 Hz, Mode B 900-2000 Hz.
+  Everything from "Output conventions" to "Limits" below is about this layout, apart from the
+  rows marked Mode H.
 
 ## Output conventions
 
@@ -21,10 +27,12 @@ Mode A 500-2600 Hz, Mode B 900-2000 Hz.
 |---|---|
 | `WmSlotRx.llr` | int8, **1 unit = 1/16 nat**, positive favours bit 1, saturates at +-127. Bits weaker than 0.5 nat are sent as 0 (erasure). |
 | `WmSlotRx.n_bits` | 0 when the slot is not voiced throughout (erasure), else `bits_per_slot` |
+| `WmSlotRx.llr`, Mode H | 48 places; harmonic `k` fills places `2 (k mod 24)` and `2 (k mod 24) + 1` (`layout.bits_v2`). Places no harmonic sent at the slot's pitch read 0 (erasure). Same scale and sign as above. |
 | `WmSlotRx.f0_hz` / `df_hz` | median pitch over the slot (df removed) / the global tuning error |
 | `AnalogCue` frame `k` | centred on sample `160 k + 80` |
 | `AnalogCue.f0_hz` | true pitch with df removed, 0.0 when unvoiced |
 | `AnalogCue.rk_db[20]` | sotto's rate-K envelope at `sim/vocoder_lab.KFREQ`, dB of harmonic amplitudes on sotto's int16 scale (`A = a/2` per harmonic, as `sim/sinusoid.amplitudes`), noise power subtracted, floored at max - 50 dB, mean removed |
+| `AnalogCue.rk_db`, Mode H | the sender's treble lift (`c3_wm_tx.lift`, +6 dB per octave from 550 to 2600 Hz) taken off again, so it is the voice's own colour |
 | `AnalogCue.rk_snr_db[20]` | per-point SNR; points outside 300-2700 Hz read -20 dB and their `rk_db` is held from the nearest in-band point |
 | `AnalogCue.energy_db` | `10 log10(sum A^2)` over harmonics inside 300-2700 Hz, after noise subtraction |
 | `AnalogCue.snr_db` | broadband SNR in 300-2700 Hz |
@@ -101,7 +109,95 @@ erasures. Without that threshold the same receiver reads about 15-17% at 0 dB an
 0.088 at 0 dB, 0.126 at +3 dB.
 
 
-## Limits and notes for the other components
+## Layout version 2 (Mode H)
+
+`demod2.py`. Everything is found blind from the received audio: tuning error, pitch, slot timing,
+the pulse phase and the filters' phase bend. The bit positions come from C3's own `layout.py`.
+
+1. **Track.** The same tracker as layout version 1 (steps 1 to 3 above): one tuning error for the
+   clip, a pitch per 10 ms frame.
+2. **Slot timing.** The sender holds every harmonic's phase still at slot middles and turns it in
+   between, so `u_k = z_k conj(z_{k-1})` moves fastest at slot edges. The phase speed of every
+   harmonic pair from 600 to 2700 Hz (40 ms windows, 2 kHz) is folded over the 32 ms grid; the
+   peak of its first harmonic is the slot edge. Over 48 runs (8 clips, 0 / 3 / 6 dB, two tuning
+   errors) the grid lands within 30 samples of the truth, once 77 off. An earlier try that picked
+   the offset where the slots looked most like references plus QPSK was wrong by up to 114
+   samples: the glide is smooth, so that metric is nearly flat.
+3. **Harmonics per slot.** `z_k` for every harmonic of the layout at the slot middle: 40 ms Hann
+   window (as C3's filter) times the slot's middle half, on 8 kHz analytic audio with the tuning
+   error taken off. Each slot is read on a grid of pitch scales (+-2% in 0.25% steps) around the
+   tracked pitch, and the scale with the most harmonic energy is kept.
+4. **Pulse phase.** If the receiver's pitch phase is off by theta, every `u_k` turns by theta.
+   Per slot, a log-likelihood over theta: the reference pair (`k0 + 1` against `k0`) wants 0, each
+   data pair one of the four points (a von Mises mixture). A Viterbi path along each run of
+   voiced slots ties them together; each step may move by what the two slots' pitch scales
+   predict, plus 0.45 rad of wander. The references settle the quarter-turn ambiguity of the data.
+5. **Filter bend.** `u_k` picks up `phi(k f0) - phi((k - 1) f0)`, the filter's group delay times
+   the pitch. Its constant part is a delay and goes into theta. The rest is fitted as a
+   piecewise-linear `phi(f)`, knots every 25 Hz near the band edges: smoothly from 800 to 2200 Hz
+   first, then knot by knot outwards with each new knot searched over a whole turn (a crystal
+   filter's delay climbs too fast near 2700 Hz for a local fit to follow; data alone repeat every
+   quarter turn, so a prior keeps the search near the straight extrapolation). Then the pulse
+   phase is found again; two rounds.
+6. **Soft bits.** Per data pair, the posterior of its four points (von Mises, concentration
+   1 / variance) gives each of its two bits an LLR. The phase variance is the two harmonics' noise
+   (`0.5 / snr` each), plus 0.24 rad^2, plus `0.16 (k / 20)^2` (pitch error grows with `k`), plus
+   up to 7 rad^2 on a ramp from 2300 to 2700 Hz, where the bend fit can't follow C4's crystal
+   filter. These four numbers were fitted to the most information per sent bit over the corpus
+   at 0 to 6 dB; the old guess (0.12 rad^2 and nothing else) carried half as much.
+7. **Counting check.** A tuning error read one pitch off counts harmonics one off, and the
+   references then stop agreeing with the data's pulse phase. When the comb finds `df +- f0`
+   nearly as likely, both are read and the count whose references agree better (by 0.05) wins.
+
+`python -m nascosto.c5_wm_rx.bench --bits 48` marks each clip with **C3's own sender** (treble
+lift, then `PitchPhaseEmbedder`, random bits, seed 11), sends it through C4 (`ssb_crystal8` at
+TX and RX, random carrier phase), and scores what C5 reads against the places C3 actually sent
+(`c3_wm_tx.measure.places`). "bit/s" is the mutual information of the int8 LLRs, summed over
+the sent bits and divided by the clip's length, pauses included: what a perfect code could carry.
+Each row pools -80 and +20 Hz off tune.
+
+| Clip | bit/s 0 / 3 / 6 dB | raw BER 0 / 3 / 6 dB | marked slots read, 0 dB | worst timing error, samples |
+|---|---|---|---|---|
+| female_libri198 | 12 / 13 / 22 | 19% / 21% / 17% | 0.65 | 15 |
+| libri_2428_m | 25 / 42 / 52 | 16% / 10% / 11% | 0.53 | 11 |
+| libri_251_m | 18 / 26 / 35 | 17% / 13% / 12% | 0.58 | 15 |
+| libri_3081_f | 27 / 43 / 50 | 13% / 9% / 8% | 0.81 | 8 |
+| libri_3536_f | 21 / 32 / 40 | 14% / 11% / 10% | 0.61 | 13 |
+| libri_6313_f | 4 / 0 / 11 | 23% / 28% / 21% | 0.51 | 30 |
+| libri_652_m | 12 / 14 / 22 | 17% / 19% / 15% | 0.61 | 77 |
+| libri_777_m | 12 / 23 / 34 | 18% / 14% / 13% | 0.54 | 9 |
+| **All** | **16 / 24 / 33** | 17% / 15% / 13% | 0.61 | 77 |
+
+C3 measured 17 / 24 / 33 bit/s at 0 / 3 / 6 dB (20 Hz off tune) with a reader that was handed
+the slot timing and the noise level (`c3_wm_tx/RESULTS.md`). C5 gets the same blind. Other
+channels at +3 dB, 20 Hz off tune: `ssb_dsp` 28 bit/s, no filter 27. Mild fading
+(`watterson_good`) at +6 dB: 11 bit/s, a third of the steady channel.
+
+Clean, through the crystal filter at 20 dB and 37 Hz off tune: 2.5% (libri_3081_f) and 6.0%
+(libri_251_m) of decided bits wrong, 83 and 92 bit/s. C3's own loopback reader, with no
+channel and the slot grid handed to it, reads 4.8%.
+
+Raw BER is over decided bits, after bits under 0.5 nat are sent as erasures, as for layout
+version 1. Version 1's 2% clean gate and 12% / 20% noisy gates don't fit this layout: the
+information per second is the measure (`test_mode_h_information`).
+
+**For C2.** Nothing changes from layout version 1 in the soft-bit scale (int8, 1/16 nat, positive
+favours 1, 0 is an erasure) or the slot order (one `WmSlotRx` per slot of the fixed 512-sample
+grid, in order, `slot_idx` counted from the grid's first slot in the received audio). What is new
+is the length: `n_bits = 48`, place `2 (k mod 24)` and `+1` for harmonic `k`, 0 where nothing was
+sent. Below about 80 Hz pitch, harmonics `k` and `k + 24` both carry a place and their LLRs are
+added. At 0 dB a read bit carries about 0.4 bit of information and a sent bit 0.07, so the code
+rate has to be near 1/10, as `c3_wm_tx/race/RACE.md` predicted.
+
+**Limits.** libri_6313_f reads poorly even with the slot timing handed over (27% at +3 dB), and
+fading costs two thirds of the rate. The harmonics above about 2400 Hz carry almost nothing
+through C4's crystal filter. Of the slots C5 reads as voiced, a fifth to a quarter carry nothing at 0 to
+6 dB, and over half on a clean channel (C3 marks only where its two pitch tracks agree). Their
+LLRs look like those of marked slots, so C2 should be given C3's `voiced_mask` to know which
+slots were marked. Runtime about 10 s of CPU
+per 12 s clip.
+
+## Limits and notes for the other components (layout version 1)
 
 - **The soft values matter more than the raw BER.** At 0-3 dB about half the bits C5 reads
   are weak. Erasing those under 0.5 nat cuts the raw BER by about a third and costs about 1% of

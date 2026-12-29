@@ -23,7 +23,6 @@ from scipy import signal
 from nascosto.contracts import ChannelConfig
 
 from . import reftx
-from . import tracker as tr
 from .demod import LLR_UNITS_PER_NAT
 from .rx import WmReceiver
 
@@ -145,6 +144,97 @@ def gpe(ref_f0: np.ndarray, rx_T) -> float:
     return 1.0 if g is None else float(g)
 
 
+def mark_v2(x: np.ndarray, seed: int = 0):
+    """Layout version 2 with C3's own sender: treble lift, then C3's embedder. Returns the marked
+    audio and per slot the (place, bit) pairs actually sent (empty where C3 left it alone)."""
+    from nascosto.c3_wm_tx.embedder import PitchPhaseEmbedder
+    from nascosto.c3_wm_tx.lift import TrebleLift
+    from nascosto.c3_wm_tx.measure import bits_for, places, sender_path
+    from nascosto.c3_wm_tx.layout import BITS_V2
+    xl = TrebleLift().push(np.asarray(x, float))
+    n = len(x) // 512
+    slots = bits_for(n, BITS_V2, seed)
+    emb = PitchPhaseEmbedder()
+    y = np.asarray(emb.embed(xl, slots), float)
+    marked = emb.marked()
+    path = sender_path(xl)
+    sent = []
+    for j in range(n):
+        if j < len(marked) and marked[j]:
+            sent.append([(i, slots[j].bits[i]) for i in places(path, j, BITS_V2)])
+        else:
+            sent.append([])
+    return y, sent
+
+
+def score_v2(sent, rx_slots, df_true=None, df_hat=None) -> dict:
+    """As score(), over the places each slot actually sent."""
+    nb = errs = 0
+    mi_sum = 0.0
+    n_sent_bits = 0
+    read_slots = sent_slots = 0
+    false_read = 0
+    false_mag = []
+    for s, r in zip(sent, rx_slots):
+        if not s:
+            if r.n_bits:
+                false_read += 1
+                nz = [abs(q) for q in r.llr if q]
+                false_mag.append(np.mean(nz) if nz else 0.0)
+            continue
+        sent_slots += 1
+        n_sent_bits += len(s)
+        if not r.n_bits:
+            continue
+        read_slots += 1
+        for i, b in s:
+            q = r.llr[i]
+            if q == 0:
+                continue
+            L = q / LLR_UNITS_PER_NAT
+            sgn = 1.0 if b == 1 else -1.0
+            mi_sum += 1.0 - np.log2(1.0 + np.exp(-sgn * L))
+            nb += 1
+            errs += int((q > 0) != (b == 1))
+    out = {
+        "ber": errs / max(nb, 1),
+        "bits_read": nb,
+        "bits_sent": n_sent_bits,
+        "coverage": read_slots / max(sent_slots, 1),
+        "mi_per_sent_bit": mi_sum / max(n_sent_bits, 1),
+        "mi_per_read_bit": mi_sum / max(nb, 1),
+        "mi_bits": mi_sum,
+        "false_read_slots": false_read,
+        "false_read_mean_abs_llr": float(np.mean(false_mag)) if false_mag else 0.0,
+    }
+    if df_true is not None:
+        out["df_err"] = float(df_hat - df_true)
+    return out
+
+
+def evaluate_v2(cid: str, snrs, cfos, filt="ssb_crystal8", seed=11, fading="none", params2=None):
+    from .demod2 import Params2
+    x = load_clip(cid)
+    y, sent = mark_v2(x, seed)
+    ref_T = ref_pitch(x)
+    dur = len(x) / 16000
+    rows = []
+    for snr in snrs:
+        for cfo in cfos:
+            cfg = ChannelConfig(snr_db=snr, cfo_hz=cfo, filter_preset=filt,
+                                fading_profile=fading, seed=seed)
+            ych, which = channel(y, cfg)
+            rx = WmReceiver(params2=Params2(**(params2 or {})))
+            slots, _ = rx.demodulate(ych, 16000, 48)
+            sc = score_v2(sent, slots, cfo, rx.last["df"])
+            sc["gpe"] = gpe(ref_T, rx.last["track"])
+            sc["mi_bit_per_s"] = sc["mi_bits"] / dur
+            sc.update(clip=cid, snr=snr, cfo=cfo, filt=filt, channel=which,
+                      offset=rx.last["info"]["offset"], ref_agreement=rx.last["info"]["ref_agreement"])
+            rows.append(sc)
+    return rows
+
+
 def evaluate(cid: str, snrs, cfos, filt="ssb_crystal8", n_bits=4, seed=11, fading="none"):
     x = load_clip(cid)
     y, sent = mark(x, n_bits, seed)
@@ -175,23 +265,35 @@ def main(argv=None):
     ap.add_argument("--bits", type=int, default=4)
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--json", default=None)
+    ap.add_argument("--p2", default="{}", help="Params2 overrides for Mode H, as a Python dict")
     a = ap.parse_args(argv)
     clips = a.clips or clip_ids()
     from concurrent.futures import ProcessPoolExecutor
     with ProcessPoolExecutor(a.jobs) as ex:
-        futs = [ex.submit(evaluate, c, a.snr, a.cfo, a.filter, a.bits, 11, a.fading) for c in clips]
+        if a.bits == 48:
+            import ast
+            p2 = ast.literal_eval(a.p2)
+            futs = [ex.submit(evaluate_v2, c, a.snr, a.cfo, a.filter, 11, a.fading, p2) for c in clips]
+        else:
+            futs = [ex.submit(evaluate, c, a.snr, a.cfo, a.filter, a.bits, 11, a.fading) for c in clips]
         rows = [r for f in futs for r in f.result()]
     for r in rows:
         print(f"{r['clip']:16s} snr {r['snr']:5.1f} cfo {r['cfo']:6.1f}  df_err {r['df_err']:+6.2f}"
               f"  gpe {r['gpe']:.3f}  ber {r['ber']:.3f}  cov {r['coverage']:.2f}"
-              f"  mi {r['mi_per_sent_bit']:.3f}/{r['mi_per_read_bit']:.3f}  off {r['offset']}")
+              f"  mi {r['mi_per_sent_bit']:.3f}/{r['mi_per_read_bit']:.3f}  off {r['offset']}"
+              + (f"  {r['mi_bit_per_s']:.1f} bit/s" if "mi_bit_per_s" in r else ""))
     for snr in a.snr:
         sel = [r for r in rows if r["snr"] == snr]
-        print(f"SNR {snr:+.1f} dB: max |df_err| {max(abs(r['df_err']) for r in sel):.2f} Hz,"
-              f" mean GPE {np.mean([r['gpe'] for r in sel]):.3f},"
-              f" pooled BER {sum(r['ber'] * r['bits_read'] for r in sel) / max(sum(r['bits_read'] for r in sel), 1):.3f},"
-              f" mean coverage {np.mean([r['coverage'] for r in sel]):.2f},"
-              f" mean MI/sent bit {np.mean([r['mi_per_sent_bit'] for r in sel]):.3f}")
+        nread = max(sum(r["bits_read"] for r in sel), 1)
+        ber = sum(r["ber"] * r["bits_read"] for r in sel) / nread
+        line = (f"SNR {snr:+.1f} dB: max |df_err| {max(abs(r['df_err']) for r in sel):.2f} Hz,"
+                f" mean GPE {np.mean([r['gpe'] for r in sel]):.3f},"
+                f" pooled BER {ber:.3f},"
+                f" mean coverage {np.mean([r['coverage'] for r in sel]):.2f},"
+                f" mean MI/sent bit {np.mean([r['mi_per_sent_bit'] for r in sel]):.3f}")
+        if sel and "mi_bit_per_s" in sel[0]:
+            line += f", mean {np.mean([r['mi_bit_per_s'] for r in sel]):.1f} bit/s"
+        print(line)
     if a.json:
         with open(a.json, "w") as f:
             json.dump(rows, f, indent=1)
