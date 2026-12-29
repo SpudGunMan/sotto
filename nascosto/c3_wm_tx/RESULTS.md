@@ -13,9 +13,10 @@ three random bit patterns; a clip's numbers are the average of its three. Make i
 | WER change | +0.5 points | not measured | not measured | open |
 
 - **WER is open.** It needs Whisper weights, which come from huggingface.co, and the machine this was
-  built on can't reach that site. At a normal reading pace the clips hold roughly 250 words (an
-  estimate: the corpus has no transcripts), so one wrong word moves WER by about 0.4 points. The
-  gate allows one word at most, so eight clips can't settle it. A set of 2,000 words or more could.
+  built on can't reach that site. C7's evaluator can score it wherever the weights are at hand. Seven
+  of the eight clips have LibriSpeech text (pull request 221), 239 words in all, so one wrong word
+  moves WER by 0.4 points. The gate allows one more wrong word at most, so these clips can't settle
+  it. A set of 2,000 words or more could.
 - **PESQ hears little of phase**, which is all C3 changes. The number says the spectrum is intact.
   Whether the voice sounds natural needs ears: `measure --listen DIR` writes the pairs.
 - **Wideband PESQ** isn't in the gate. Mode A drops 0.21 on average, and 0.26 on two female clips.
