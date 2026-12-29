@@ -302,3 +302,71 @@ def test_mode_h_cues_take_off_the_treble_lift():
              for p, q in zip(a, b) if p.voiced_prob > 0.5 and q.voiced_prob > 0.5]
         return float(np.mean(d))
     assert gap(took, plain) < 0.5 * gap(kept, plain), (gap(took, plain), gap(kept, plain))
+
+
+# ---- the hiss (c3_wm_tx/HISS.md, contract version 3) ----
+
+HISS_MIN = {0.0: 35.0, 3.0: 50.0}            # bit/s a perfect code could carry, this clip
+MODE_H_UNDER_HISS = {0.0: 15.0, 3.0: 22.0}   # Mode H's own, with the hiss on top, this clip
+
+@pytest.fixture(scope="module")
+def hiss_rows():
+    """Mode H and the hiss sent by C3, C4 crystal filters, 37 Hz off tune; the hiss read blind from
+    the channel output cut 1,000 samples in, so the slot grid and the pattern row are not where
+    the reader's first sample is."""
+    return B.evaluate_hiss("libri_3081_f", (0.0, 3.0), (37.0,), crop=1000, seed=11, mode_h=True)
+
+
+def test_hiss_finds_the_slots(hiss_rows):
+    """Slot start within 24 samples, the pattern row right and the tuning within 1 Hz, all blind."""
+    for r in hiss_rows:
+        assert abs(r["timing_err"]) <= 24 and r["row_ok"] and abs(r["df"] - r["cfo"]) < 1.0, r
+
+
+def test_hiss_information(hiss_rows):
+    """Bits per second a code could carry. C3's reader, told the slot start and the static's level,
+    gets 48 / 70 bit/s at 0 / 3 dB over eight clips; this clip read 44 / 68 blind when built."""
+    for r in hiss_rows:
+        lim = HISS_MIN[r["snr"]]
+        assert r["info_bit_per_s"] >= lim and r["at_word_bit_per_s"] >= 0.8 * lim, r
+
+
+def test_mode_h_beside_the_hiss(hiss_rows):
+    """Mode H still reads with the hiss on top (27 / 37 bit/s on this clip when built)."""
+    for r in hiss_rows:
+        assert r["mode_h_mi_bit_per_s"] >= MODE_H_UNDER_HISS[r["snr"]], r
+
+
+def test_hiss_meets_the_contract():
+    from nascosto.contracts import HISS_SLOT_BITS, HissDemodulator  # noqa: F401
+    rx = WmReceiver()
+    assert isinstance(rx, HissDemodulator)
+    x = B.load_clip("libri_3081_f")[:16000 * 6]
+    from nascosto.c3_wm_tx import hiss_reader as HR
+    tx = HR.random_slots(len(x) // 512, 3)
+    y, _ = B.mark_v2(x, 3, hiss=tx)
+    ych, _ = B.channel(y, ChannelConfig(snr_db=10.0, cfo_hz=-25.0, filter_preset="ssb_crystal8",
+                                        fading_profile="none", seed=3))
+    slots = rx.demodulate_hiss(ych)
+    assert len(slots) >= len(x) // 512 - 2
+    for j, s in enumerate(slots):
+        s.validate()
+        assert s.slot_idx == j and len(s.llr) == HISS_SLOT_BITS
+    assert abs(slots[0].df_hz + 25.0) < 1.0
+    sc = B.score_hiss(np.array([s.bits for s in tx]), slots, rx.last_hiss["start"])
+    assert sc["ber"] < 0.45 and sc["bits_at_word"] > 0, sc
+
+
+def test_hiss_reads_nothing_from_unmarked_speech():
+    """Without hiss the LLRs are small (about 0.04 nat), so a code that believes them loses little."""
+    from nascosto.contracts import HISS_LLR_PER_NAT
+    x = B.load_clip("libri_3081_f")[:16000 * 6]
+    ych, _ = B.channel(x, ChannelConfig(snr_db=10.0, cfo_hz=10.0, filter_preset="ssb_crystal8",
+                                        fading_profile="none", seed=4))
+    rx = WmReceiver()
+    slots = rx.demodulate_hiss(ych)
+    q = np.array([s.llr for s in slots], float)
+    from nascosto.c3_wm_tx import hiss_reader as HR
+    d = np.random.default_rng(0).integers(0, 2, q.shape)
+    assert np.mean(np.abs(q)) / HISS_LLR_PER_NAT < 0.1
+    assert HR.at_its_word(q.ravel(), d.ravel()) > -0.01 * q.size

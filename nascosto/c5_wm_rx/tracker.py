@@ -161,7 +161,6 @@ def phasor_fit(xa: np.ndarray, f0_s: np.ndarray, voiced_fr: np.ndarray, N_fr_bin
     a + b k (weights: phasor power over noise). a = residual df, b = residual f0.
     Returns (a [frames], b [frames], weight [frames])."""
     nfr = len(voiced_fr)
-    fmed = np.median(f0_s[np.repeat(voiced_fr, HOP)[:len(f0_s)]]) if voiced_fr.any() else 120.0
     kmax = int(BAND[1] / F0_MIN) + 2
     ks = list(range(1, kmax + 1))
     Z, _ = harmonic_phasors(xa, f0_s, ks, lpf=40.0, sr=sr, df=df)
