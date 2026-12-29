@@ -6,24 +6,27 @@ from __future__ import annotations
 
 import numpy as np
 
-from nascosto.contracts import AnalogCue, WmSlotRx
+from nascosto.contracts import HISS_LLR_PER_NAT, AnalogCue, HissSlotRx, WmSlotRx
 
 from . import tracker as tr
 from .cues import extract_cues
 from .demod import DEC, SLOT, Demod, Params, to_llr_q
 from .demod2 import BITS_V2, Demod2, Params2, to_llr_q2
+from .hissrx import HissParams, HissReader, slot_snr_db
 
 
 class WmReceiver:
-    """Implements nascosto.contracts.PhaseDemodulator.
+    """Implements nascosto.contracts.PhaseDemodulator and HissDemodulator.
 
     demodulate() keeps what it estimated in self.last (df, timing offset, phase bend, the
-    track) for tests and C7."""
+    track) for tests and C7; demodulate_hiss() keeps its own in self.last_hiss."""
 
     def __init__(self, params: Params | None = None, df_max: float = tr.DF_MAX,
                  alias_check: bool = True, alias_ratio: float = 0.6,
                  alias_margin: float = 0.02, params2: Params2 | None = None,
-                 alias_margin2: float = 0.05):
+                 alias_margin2: float = 0.05, hiss_params: HissParams | None = None):
+        self.ph = hiss_params or HissParams()
+        self.last_hiss: dict = {}
         self.p = params or Params()
         self.p2 = params2 or Params2()
         self.alias_margin2 = alias_margin2
@@ -67,6 +70,25 @@ class WmReceiver:
         cues = extract_cues(x, T)
         self.last = {"track": T, "info": info, "soft": soft, "df": T.df, "layout": lay}
         return slots, cues
+
+    def demodulate_hiss(self, pcm_rx: np.ndarray, sr: int = 16000,
+                        df_hint: float | None = None) -> list[HissSlotRx]:
+        """The hiss (c3_wm_tx/HISS.md), blind: slot start, pattern row, tuning and the static's level
+        all come from pcm_rx. Slot j starts at sample 512 j + start, with start in [-256, 256), as
+        Mode H's slots do, so a slot_idx here names the same 32 ms as in demodulate()'s WmSlotRx when
+        both find the same grid. The pattern row of slot j, the sender's slot number modulo 64, is
+        (self.last_hiss["pattern_row"] + j) % 64. df_hint (Hz, say Mode H's) narrows the tuning search."""
+        if sr != tr.SR:
+            raise ValueError("C5 runs at 16 kHz")
+        x = np.asarray(pcm_rx, float)
+        rd = HissReader(self.ph)
+        L, start, info = rd.read(x, df_hint)
+        q = np.clip(np.round(L * HISS_LLR_PER_NAT), -127, 127).astype(int)
+        snr = slot_snr_db(x, start, len(q), info["sigma"])
+        slots = [HissSlotRx(j, tuple(v), float(info["df"]), float(s))
+                 for j, (v, s) in enumerate(zip(q.tolist(), snr))]
+        self.last_hiss = dict(info, soft=L)
+        return slots
 
     def _demodulate_v2(self, x, T):
         """Layout version 2 (Mode H): 48 places a slot, 0 where nothing was sent."""

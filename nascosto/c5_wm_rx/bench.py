@@ -20,7 +20,7 @@ import sys
 import numpy as np
 from scipy import signal
 
-from nascosto.contracts import ChannelConfig
+from nascosto.contracts import WM_SLOT_SAMPLES_16K as SLOT_SAMPLES, ChannelConfig
 
 from . import reftx
 from .demod import LLR_UNITS_PER_NAT
@@ -144,9 +144,10 @@ def gpe(ref_f0: np.ndarray, rx_T) -> float:
     return 1.0 if g is None else float(g)
 
 
-def mark_v2(x: np.ndarray, seed: int = 0):
-    """Layout version 2 with C3's own sender: treble lift, then C3's embedder. Returns the marked
-    audio and per slot the (place, bit) pairs actually sent (empty where C3 left it alone)."""
+def mark_v2(x: np.ndarray, seed: int = 0, hiss=()):
+    """Layout version 2 with C3's own sender: treble lift, then C3's embedder (with hiss slots, if
+    given: contract version 3). Returns the marked audio and per slot the (place, bit) pairs
+    actually sent (empty where C3 left it alone)."""
     from nascosto.c3_wm_tx.embedder import PitchPhaseEmbedder
     from nascosto.c3_wm_tx.lift import TrebleLift
     from nascosto.c3_wm_tx.measure import bits_for, places, sender_path
@@ -155,7 +156,7 @@ def mark_v2(x: np.ndarray, seed: int = 0):
     n = len(x) // 512
     slots = bits_for(n, BITS_V2, seed)
     emb = PitchPhaseEmbedder()
-    y = np.asarray(emb.embed(xl, slots), float)
+    y = np.asarray(emb.embed(xl, slots, hiss=hiss), float)
     marked = emb.marked()
     path = sender_path(xl)
     sent = []
@@ -231,6 +232,56 @@ def evaluate_v2(cid: str, snrs, cfos, filt="ssb_crystal8", seed=11, fading="none
             sc["mi_bit_per_s"] = sc["mi_bits"] / dur
             sc.update(clip=cid, snr=snr, cfo=cfo, filt=filt, channel=which,
                       offset=rx.last["info"]["offset"], ref_agreement=rx.last["info"]["ref_agreement"])
+            rows.append(sc)
+    return rows
+
+
+def score_hiss(bits: np.ndarray, rx_slots, start_in_clip: int) -> dict:
+    """bits: [sender slot, 120] sent. rx_slots: HissSlotRx read from the clip cut start_in_clip
+    samples in; the reader's slot 0 began start_in_clip + last_hiss["start"] samples into the clip.
+    What a perfect code could carry (binned, C3's information()) and what a code that takes the
+    LLRs at their word gets (at_its_word()), in bits."""
+    from nascosto.c3_wm_tx import hiss_reader as HR
+    q = np.array([s.llr for s in rx_slots], float).reshape(-1, bits.shape[1])
+    J = int(round(start_in_clip / SLOT_SAMPLES))
+    lo = max(-J, 0)
+    m = min(len(q), len(bits) - J)
+    q, d = q[lo:m], bits[J + lo:J + m]
+    return {"bits_info": HR.information(q.ravel(), d.ravel()), "bits_at_word": HR.at_its_word(q.ravel(), d.ravel()),
+            "ber": float(np.mean(((q > 0) != (d == 1))[q != 0])), "erased": float(np.mean(q == 0))}
+
+
+def evaluate_hiss(cid: str, snrs, cfos, crop: int = 0, filt="ssb_crystal8", seed=11, fading="none",
+                  hiss_params=None, mode_h=False):
+    """Mode H plus the hiss, both sent; the hiss read blind from the channel output cut crop samples
+    in (and, with mode_h, Mode H read too)."""
+    from nascosto.c3_wm_tx import hiss_reader as HR
+    from .hissrx import HissParams
+    x = load_clip(cid)
+    tx = HR.random_slots(len(x) // SLOT_SAMPLES, seed)
+    bits = np.array([s.bits for s in tx])
+    y, sent = mark_v2(x, seed, hiss=tx)
+    rows = []
+    for snr in snrs:
+        for cfo in cfos:
+            cfg = ChannelConfig(snr_db=snr, cfo_hz=cfo, filter_preset=filt, fading_profile=fading, seed=seed)
+            ych, which = channel(y, cfg)
+            r = ych[crop:]
+            rx = WmReceiver(hiss_params=HissParams(**(hiss_params or {})))
+            hs = rx.demodulate_hiss(r)
+            h = rx.last_hiss
+            at = crop + h["start"]
+            sc = score_hiss(bits, hs, at)
+            sec = len(r) / 16000
+            sc.update(clip=cid, snr=snr, cfo=cfo, crop=crop, filt=filt, channel=which, df=h["df"],
+                      info_bit_per_s=sc["bits_info"] / sec, at_word_bit_per_s=sc["bits_at_word"] / sec,
+                      timing_err=int((at + SLOT_SAMPLES // 2) % SLOT_SAMPLES - SLOT_SAMPLES // 2),
+                      row_ok=h["pattern_row"] == int(round(at / SLOT_SAMPLES)) % 64)
+            if mode_h:
+                slots, _ = rx.demodulate(r, 16000, 48)
+                J = int(round((crop + rx.last["info"]["offset"]) / SLOT_SAMPLES))
+                m = score_v2(sent[max(J, 0):], slots)
+                sc.update(mode_h_mi_bit_per_s=m["mi_bits"] / sec, mode_h_ber=m["ber"])
             rows.append(sc)
     return rows
 
