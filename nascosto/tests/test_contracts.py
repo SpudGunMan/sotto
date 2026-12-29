@@ -27,7 +27,7 @@ from tts.stts_ref import SYMBOLS as STTS_SYMBOLS
 
 
 def test_phoneme_table_matches_sottotts_exactly():
-    assert CONTRACT_VERSION == 1
+    assert CONTRACT_VERSION == 2
     assert len(PHONEME_SYMBOLS) == 64
     assert PHONEME_SYMBOLS == STTS_SYMBOLS
     assert PHONEME_SYMBOLS[0] == "^" and PHONEME_SYMBOLS[1] == "$"

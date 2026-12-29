@@ -84,8 +84,9 @@ All 7 components communicate **strictly** through the frozen schemas in
 
 - `SAMPLE_RATE_HZ = 16000`, `FRAME_HOP_MS = 10` (`160` samples), `WM_SLOT_MS = 32` (`512` samples).
 - `PhonemeEvent(ph_id: 0..63, start_ms, dur_ms, conf_q8)` — `ph_id` indexes `tts.stts_ref.SYMBOLS`.
-- `WmSlotTx(slot_idx, voiced, n_bits, bits[4])` and
-  `WmSlotRx(slot_idx, voiced_prob_q8, n_bits, llr[4], f0_hz, df_hz, snr_db)` (`llr == 0`: erasure).
+- `WmSlotTx(slot_idx, voiced, n_bits, bits[n_bits])` and
+  `WmSlotRx(slot_idx, voiced_prob_q8, n_bits, llr[n_bits], f0_hz, df_hz, snr_db)` (`llr == 0`: erasure),
+  with `n_bits` 0, 2 (Mode B), 4 (Mode A) or, since contract version 2, 48 (Mode H).
 - `AnalogCue(frame_idx, f0_hz, df_hz, voiced_prob, energy_db, snr_db, rk_db[20], rk_snr_db[20])`.
 - `ChannelConfig(snr_db, cfo_hz, filter_preset, fading_profile, agc_clip_db, seed)`.
 
@@ -152,3 +153,83 @@ flowchart TD
 - **Agent 5 (C6):** owns `nascosto/c6_synth/**`, `nascosto/tests/test_c6_synth.py`
 
 **Rule:** Wave 1 agents treat `nascosto/contracts/**` and `nascosto/data/**` as **read-only**. Any contract change goes through a single Wave 0/Wave 2 bump so parallel branches merge cleanly without conflicts.
+
+---
+
+## 7. Addendum (2026-12-28): Lower Payload Budget, Noisy Pitch Tracking, and Modulation Tradeoff
+
+Findings from the C3 gate measurements (`c3_wm_tx/RESULTS.md`) and capacity race (`c3_wm_tx/race/RACE.md`) establish two hard realities on the 8-clip LibriSpeech corpus:
+
+1. **Voiced duty cycle & upper-band tilt:** Only ~36% of 32 ms slots can be safely marked (not 45–60%), and speech energy near 2 kHz averages **13 dB below 500 Hz**. Layout v1's 3-harmonic triplet product (`z[k-1] * conj(z[k])^2 * z[k+1]`) suffers heavy noise multiplication, capping ideal-code capacity at **9–16 bit/s** across 0–6 dB SNR.
+2. **Coherent per-harmonic modulation (`RACE` Idea 3b) reaches 27–46 bit/s blind (40–70 bit/s with better pitch)**, but setting every harmonic independently every 32 ms drops clean PESQ by **0.86** and loses Layout v1's automatic cancellation of crystal-filter phase bend and carrier offset $\Delta f$.
+
+### Recommendation 1: Lower the Net Payload Target from 38–52 bps to **18–26 bps** (Analog-Fused Tokens)
+`SPEC.md` Section 2 originally budgeted 38–52 bps assuming the watermark must carry a *standalone* full phoneme + duration stream as if the receiver had no analog audio. On Nascosto, the noisy SSB signal already delivers voicing, syllable boundaries, rhythm, $f_0$, and coarse vowel energy down to ~0 dB; what noise destroys first are **consonants and fine phonetic distinctions**.
+
+- **Action for C1 (`c1_phoneme/`):** Add a **low-rate hybrid profile ("Profile L", 18–26 bps)** alongside the full phoneme codec:
+  - Drop redundant fine duration bits (recover syllable/vowel timing from C5's `AnalogCue` energy & voicing contour).
+  - Quantize or class-merge vowels that remain separable from surviving F1/F2 `rk[20]` hints while preserving full resolution on confusable consonants (stops `/p,t,k,b,d,g/`, fricatives `/f,θ,s,ʃ/`, nasals `/m,n,ŋ/`), using bigram/entropy coding to hit **18–26 bps**.
+  - Cutting the required payload in half yields **+3 to +4 dB of effective coding gain** on the exact same watermark link and puts 0 dB operation squarely within reach of a gentler, higher-PESQ modulation.
+
+### Recommendation 2: Use `NoisyPitchTracker` (`c3_wm_tx/noisy_pitch.py`) in C5
+`RACE.md` showed the clean-speech `PitchTracker` misses ~40% of marked bits at 0 dB SNR. Replacing it with `NoisyPitchTracker` (pause-floor noise PSD tracking, GLRT `log1p(sig/noise)` harmonic comb, noise-compensated ACF, and an online speaker-pitch-range prior) improves both recall and accuracy across all 8 corpus clips (300–2700 Hz SSB):
+
+| SNR (2.4 kHz) | `PitchTracker` Recall / GPE / FA | `NoisyPitchTracker` Recall / GPE / FA |
+|---|---|---|
+| Clean (100 dB) | 81.4% / 7.8% / 8.5% | **83.5% / 3.7% / 13.3%** |
+| +6 dB | 51.5% / 8.9% / 0.7% | **58.3% / 5.2% / 2.3%** |
+| +3 dB | 42.1% / 9.1% / 0.3% | **50.3% / 5.2% / 1.5%** |
+| 0 dB | 33.5% / 8.1% / 0.1% | **41.5% / 7.4% / 1.1%** |
+| -3 dB | 24.2% / 6.5% / 0.0% | **32.8% / 13.9% / 1.2%** |
+
+At 0 dB, `NoisyPitchTracker` increases voiced recall by **+24% relative** (`33.5% -> 41.5%`) while cutting GPE to **7.4%** (comfortably inside C5's $\le 10\%$ gate) and keeping false voicing at **1.1%**.
+
+### Recommendation 3: Frequency-Split Time-Differential Modulation + DX Pre-Emphasis (Candidate Layout v2)
+To bridge the gap between Layout v1 (clean sound, 9–16 bps) and Idea 3b (high rate, 0.86 PESQ drop, no filter/CFO cancellation), evaluate **$\pi/4$-DQPSK Split + DX Pre-Emphasis** (`c3_wm_tx/race/render_examples.py`):
+- **300–750 Hz:** Leave the strongest 2–4 harmonics **unmodulated as pilots** (protects the ear's most phase-sensitive low critical bands and anchors blind $f_0$, $\Delta f$, and slot timing).
+- **750–2700 Hz:** Modulate **time-differential $\pi/4$-DQPSK** ($\Delta\phi_{k,j} = \phi_{k,j} - \phi_{k,j-1} \in \{\pm\pi/4, \pm 3\pi/4\}$) on **every** harmonic (even + odd), anchored to the speaker's natural phase at the start of each voiced run. Static crystal-filter phase bend cancels identically in $\Delta\phi_{k,j}$, and CFO $\Delta f$ collapses to a single scalar rotation $2\pi\Delta f T_{\text{slot}}$ shared across all harmonics.
+- **+6 dB/oct DX pre-emphasis (500–2500 Hz)** before marking lifts the 1–2.5 kHz harmonics by 6–10 dB relative to channel noise (standard HF DX practice that also improves analog copy in static).
+
+**Listening & 8-clip capacity results** (perfect pitch/timing, white noise in 2.4 kHz BW, same harness as `RACE.md`):
+
+| Scheme | Listening (clean SSB) | 0 dB | 3 dB | 6 dB |
+|---|---|---|---|---|
+| Layout v1 (`triplets`, 500–2600 Hz) | Clean | 9 bit/s | 13 bit/s | 16 bit/s |
+| Idea 3b (`coherent` QPSK, 300–2700 Hz) | Audible FM tremolo on sustained pitches | 92 bit/s | 113 bit/s | 134 bit/s |
+| `dqpsk_split` (pilots <750 Hz, $\pi/4$-DQPSK 750–2700 Hz) | **Clean** | 16 bit/s | 23 bit/s | 31 bit/s |
+| **`preemph + dqpsk_split` (750–2700 Hz)** | **Clean** | **23 bit/s** | **32 bit/s** | **42 bit/s** |
+| **`preemph + dqpsk_split` (600–2700 Hz)** | **Clean** | **29 bit/s** | **39 bit/s** | **50 bit/s** |
+
+DX pre-emphasis alone adds **+44% capacity at 0 dB** (`16 -> 23 bit/s`), and `preemph + dqpsk_split` (600–2700 Hz) delivers **3.2× Layout v1** while keeping crystal-filter phase-bend cancellation, single-scalar CFO, and clean audio—matching Recommendation 1's **18–26 bps Profile L** payload target right down to 0 dB. (Further +2–3 dB gain is available at the receiver by replacing 1-slot `z1 * conj(z0)` with multi-slot / decision-directed phase averaging over each voiced run.)
+
+### Decision (Jeff, 2026-12-28): Layout v2 reads each harmonic against the one below it
+
+The table above assumes a receiver that knows the pitch. Finding it blind, through crystal filters and
+20 Hz off tune, `preemph + dqpsk_split` (600–2700 Hz) carries at most 8 / 11 / 18 bit/s at 0 / 3 / 6 dB. The
+same harmonics read against **the harmonic below in the same slot** carry 17 / 24 / 32
+([`RACE.md`](c3_wm_tx/race/RACE.md)). Layout v2 keeps this addendum's treble lift, unmarked lows and
+lower payload, and changes that one step: [`MODULATION.md`](c3_wm_tx/MODULATION.md) is the definition.
+Where the table below says time-differential, read "against the harmonic below".
+
+### Component Updates Required to Adopt Layout v2 + Profile L
+
+| Component | Required Update |
+|---|---|
+| **`contracts/`** | Bump `CONTRACT_VERSION` to `2` when adopting Layout v2: extend `WmSlotTx` / `WmSlotRx` (and `nascosto_contracts.h`) from fixed `WM_MAX_BITS=4` to per-harmonic `(k, bits/llr)` slots (up to ~48 bits/slot depending on $f_0$). |
+| **C1 (`c1_phoneme/`)** | Add **Profile L (18–26 bps)** low-rate hybrid token packing: omit redundant fine duration bits and coarse vowel classes recoverable from `AnalogCue`, prioritizing confusable consonants. |
+| **C2 (`c2_fec/`)** | Index code positions by `(slot_idx, harmonic_k)` so a missed harmonic or voicing-edge mismatch becomes a localized erasure without slipping the bitstream; add soft-decision rate `1/4`–`1/6` coding for ~33–36% raw DQPSK BER at 0–3 dB. |
+| **C3 (`c3_wm_tx/`)** | Add +6 dB/oct DX pre-emphasis (500–2500 Hz) and Layout v2 embedder: unmodulated pilots 300–600 Hz, time-differential $\pi/4$-DQPSK on every harmonic 600–2700 Hz anchored to natural phase at each voiced-run start. |
+| **C4 (`c4_channel/`)** | No changes required (already simulates crystal-filter group delay, CFO, AWGN, and Watterson fading). |
+| **C5 (`c5_wm_rx/`)** | Adopt [`NoisyPitchTracker`](c3_wm_tx/noisy_pitch.py); estimate the single scalar per-slot CFO rotation $\theta = 2\pi\Delta f T_{\text{slot}}$ from the 300–600 Hz unmodulated pilots; demodulate time-differential $\pi/4$-DQPSK on 600–2700 Hz (with optional multi-slot decision-directed reference averaging). |
+| **C6 (`c6_synth/`)** | Support Profile L reconstruction: drive `stts_net` / sinusoidal+hiss synth by fusing consonant-focused tokens with C5's `AnalogCue` voicing, syllable timing, $f_0$, and `rk_db[20]` vowel formants. |
+| **C7 (`c7_eval/`)** | Score transparency of pre-emphasized marked audio against the matched pre-emphasized unmarked reference (as in `RACE.md`), and add Profile L 0–6 dB SNR gain gates against raw SSB. |
+
+### Further Work: Psychoacoustic-Model-Guided Embedding (Phase 2)
+Rather than relying solely on a static frequency cutoff (`600 Hz`), a lightweight Bark/ERB psychoacoustic masking model (as used in Opus/CELT or MPEG-1 Model 2) can guide **perceptual water-filling** at the transmitter:
+- **Simultaneous masking (adaptive phase depth):** Compute per-harmonic Signal-to-Mask Ratio (SMR) per 32 ms slot—attenuate phase excursion on perceptually exposed low/sustained harmonics (preventing FM tremolo) while allocating full $\pi/4$-DQPSK or higher-order/faster symbols to heavily masked high-SNR F2/F3 harmonics.
+- **Masked unvoiced & post-masking transport:** Harvest unvoiced fricatives (`/s,ʃ,f/`) and the 50–100 ms temporal post-masking shadow after loud vowels by injecting a noise-shaped spread-spectrum (DSSS) carrier strictly below the instantaneous masking threshold $M(f, t)$.
+- **Blind-receiver invariant:** Keep the `(slot, harmonic)` bit indexing completely deterministic and use the psychoacoustic model only to modulate continuous embedding strength ($\alpha_k \in [0, 1]$ / DSSS gain $\le M(f, t)$), so a 0 dB noisy receiver never loses framing sync and soft LLRs weight each symbol automatically.
+
+
+
+

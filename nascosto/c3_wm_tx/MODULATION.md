@@ -4,7 +4,80 @@ This is the air interface between `c3_wm_tx` and `c5_wm_rx`. The frozen contract
 holds; this file says what it looks like in the audio. It starts from `watermark/harmonic.py` and
 differs from it in three places, listed at the end.
 
-**Layout version 1.** Anything in "What the receiver may rely on" changes only with that number.
+There are two layouts, and the number of bits in a slot says which one it has:
+
+| Layout | Mode | `n_bits` | What carries bits |
+|---|---|---|---|
+| Version 1 | A, B | 4, 2 | Odd harmonics, each against the two beside it. Most of this file. |
+| Version 2 | H | 48 | Every harmonic from 600 to 2700 Hz, against the one below it. [Next section](#layout-version-2). |
+
+Jeff picked version 2 on 2026-12-28. Version 1 stays readable. Anything a receiver may rely on changes
+only with a new version number.
+
+## Layout version 2
+
+Slots, the slot grid, the pitch track and the rules for uncertain voicing are those of version 1,
+below. What differs is what a slot holds.
+
+**What the sender does.** Let `Phi(t)` be the sender's running pitch phase and `psi_k` the phase of
+harmonic `k` against `k Phi(t)`, at the middle of the slot. `f` is the median pitch over the slot, and
+`k0` the lowest harmonic with `k f >= 600 Hz`.
+
+| Harmonics | Phase |
+|---|---|
+| below `k0` | as spoken |
+| `k0`, `k0 + 1` (the references) | `psi = 0` |
+| `k0 + 2` and up, while `k f <= 2700 Hz` | two bits each: `psi_k = psi_{k-1} + step` |
+
+`step` is a quarter turn times 0 to 3, by the two bits below. The first data harmonic, `k0 + 2`, gets
+45 degrees more, so all data harmonics stand on 45, 135, 225 or 315 degrees and the references don't.
+
+| First bit, second bit | 1, 1 | 0, 1 | 0, 0 | 1, 0 |
+|---|---|---|---|---|
+| `step`, degrees | 0 | 90 | 180 | 270 |
+
+Every pitch the tracker can report leaves room for at least three data harmonics.
+
+**Which bits.** A slot holds 48 bits. Harmonic `k` carries
+
+    first bit = 2 (k mod 24),   second bit = 2 (k mod 24) + 1
+
+A position belongs to a harmonic number and not to a count from `k0`, so a pitch read a little
+differently at the two ends never shifts the others. Most positions are not sent: a slot has about 20
+data harmonics (40 bits) at 100 Hz, 13 at 150 Hz, 9 at 200 Hz and 6 at 250 Hz. The receiver gives the
+rest `llr = 0`, and C2 should treat them as erased. Below about 80 Hz, `k` and `k + 24` can both be
+there; they carry the same bits, so add their soft values.
+
+**Reading it.** With the pitch phase taken off, and lined up slot by slot as below,
+
+    u_k = z_k conj(z_{k-1}),  turned on by 45 degrees unless k - 1 is a reference
+    first bit: llr follows Re u_k     second bit: llr follows Im u_k     (positive favours 1)
+
+`layout.py` has all of this as code: `angles_v2` for the sender, `soft_v2` and `bits_v2` for the reader.
+
+**What cancels, and what the receiver has to find.**
+
+- **Carrier phase cancels**, and a filter's phase bend nearly does, since neighbours are one pitch apart.
+- **Pulse phase does not.** If the receiver's `Phi` is off by `theta`, every `u_k` turns by `theta`. It has
+  to be found in each slot: the two references give it directly, and all data harmonics standing on the
+  45 degree points sharpen it. It moves slowly from slot to slot, as the pitch error says. A shift by a
+  quarter turn looks the same on data harmonics alone, so only the references settle it.
+- **Tuning error** has to be found first. The part left over turns the carrier phase, which cancels, but
+  an error of one whole pitch step miscounts `k`.
+- **One harmonic at the edge:** when the two ends disagree on `k0`, the harmonic after the references is
+  read wrong and the one before is missed. The others are not affected.
+- `race/onair.py` finds all of it blind over C4's channel, for whole clips. It is slow and a test bench,
+  but every step is there.
+
+**Treble lift.** In Mode H the sender lifts the treble of its voice before marking it
+(`lift.TrebleLift`): 6 dB per octave between 550 and 2600 Hz. It changes no phase rule. A receiver that
+judges the voice's own colour (C5's `AnalogCue`) hears the lifted voice, and `lift.gain_db(f)` says how
+much to take off.
+
+**What must not be relied on.** The glide between slot middles, as in version 1. And the voice below
+600 Hz: it is not marked, but its phase against `Phi` is the talker's own.
+
+# Layout version 1
 
 ## What the receiver may rely on
 
@@ -107,7 +180,7 @@ Otherwise the audio passes through unchanged. There is no flag in the audio for 
 - **Timing polarity.** Squaring removes the bit and leaves a 180 degree ambiguity. The slope across
   frequency is smooth, and C2 can test both signs.
 
-## Where this differs from `watermark/harmonic.py`
+## Where version 1 differs from `watermark/harmonic.py`
 
 1. **Carriers are dealt out by harmonic number, not by frequency band.** The watermark cuts the band
    into four frequency ranges, one per bit. At 250 Hz one of those ranges holds no odd harmonic, so

@@ -1,6 +1,6 @@
 """Measures C3 against its SPEC.md gate, clip by clip.
 
-    python -m nascosto.c3_wm_tx.measure                 both modes, corpus clips, markdown tables
+    python -m nascosto.c3_wm_tx.measure                 modes A, B and H, corpus clips, markdown tables
     python -m nascosto.c3_wm_tx.measure --noise         also what is left of the bits in noise
     python -m nascosto.c3_wm_tx.measure --listen DIR    WAVs: original, 0.5 s pause, marked
 
@@ -21,6 +21,8 @@ from nascosto.contracts import WmSlotTx
 
 from . import dsp
 from .embedder import SLOT, PitchPath, PitchPhaseEmbedder
+from .layout import BITS_V2, bits_v2, harmonics_v2
+from .lift import TrebleLift
 from .loopback import read
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
@@ -42,8 +44,26 @@ def load(path: str) -> np.ndarray:
 
 
 def bits_for(n: int, n_bits: int, seed: int) -> list[WmSlotTx]:
-    b = np.random.default_rng(seed).integers(0, 2, (n, 4))
+    b = np.random.default_rng(seed).integers(0, 2, (n, max(n_bits, 4)))
     return [WmSlotTx(j, True, n_bits, tuple(int(v) for v in b[j, :n_bits])) for j in range(n)]
+
+
+def before(x: np.ndarray, n_bits: int) -> np.ndarray:
+    """What the embedder is given: Mode H lifts the treble first, and is scored against that."""
+    return TrebleLift().push(x) if n_bits == BITS_V2 else x
+
+
+def sender_path(x: np.ndarray) -> PitchPath:
+    path = PitchPath(gate=True)
+    path.push(dsp.Fir(dsp.DECIMATE, 2).push(np.concatenate([x, np.zeros(16000)])), True)
+    return path
+
+
+def places(path: PitchPath, j: int, n_bits: int) -> list[int]:
+    """Which of slot j's bits have a harmonic to carry them (Modes A and B count them all)."""
+    if n_bits != BITS_V2:
+        return list(range(n_bits))
+    return sorted({i for k in harmonics_v2(path.slot(j))[1] for i in bits_v2(k)})
 
 
 def papr_db(x: np.ndarray) -> float:
@@ -52,6 +72,8 @@ def papr_db(x: np.ndarray) -> float:
 
 def clip(cid: str, x: np.ndarray, n_bits: int, seeds: tuple[int, ...] = SEEDS) -> dict:
     """Every gate number C3 can measure, averaged over a few random bit patterns."""
+    x = before(x, n_bits)
+    path = sender_path(x)
     n = len(x) // SLOT
     rows = []
     for seed in seeds:
@@ -59,12 +81,12 @@ def clip(cid: str, x: np.ndarray, n_bits: int, seeds: tuple[int, ...] = SEEDS) -
         slots = bits_for(n, n_bits, seed)
         y32 = e.embed(x, slots)
         y, marked = y32.astype(float), e.marked()
-        r = dict(sent=n_bits * sum(marked), read=0, wrong=0, unmarked_read=0, slots_read=0)
+        r = dict(sent=sum(len(places(path, j, n_bits)) for j in range(n) if marked[j]), read=0, wrong=0, unmarked_read=0, slots_read=0)
         for s, rx, m in zip(slots, read(y, n_bits), marked):
             r["slots_read"] += rx.n_bits > 0
             r["unmarked_read"] += rx.n_bits > 0 and not m
             if m and rx.n_bits:
-                for v, b in zip(rx.llr, s.bits):
+                for v, b in ((rx.llr[i], s.bits[i]) for i in places(path, s.slot_idx, n_bits)):
                     r["read"] += v != 0
                     r["wrong"] += v != 0 and (v > 0) != b
         r["bps"] = r["sent"] / (len(x) / 16000)
@@ -94,6 +116,8 @@ def in_noise(x: np.ndarray, n_bits: int, seed: int = 1) -> list[tuple[float, flo
     """(SNR dB in 2.4 kHz, soft value over noise level, bit sent) for every bit read from the marked
     clip in white noise after a 300-2700 Hz filter. The reader is given the sender's own pitch, the
     slot grid and exact tuning, so pitch and timing errors play no part."""
+    x = before(x, n_bits)
+    path = sender_path(x)
     n = len(x) // SLOT
     e = PitchPhaseEmbedder()
     slots = bits_for(n, n_bits, seed)
@@ -105,11 +129,9 @@ def in_noise(x: np.ndarray, n_bits: int, seed: int = 1) -> list[tuple[float, flo
     out = []
     for snr in SNRS:
         g = np.sqrt(np.mean(y ** 2) / 10 ** (snr / 10) * 8000 / 2400)
-        path = PitchPath(gate=True)
-        path.push(dsp.Fir(dsp.DECIMATE, 2).push(np.concatenate([x, np.zeros(16000)])), True)
         for s, rx, m in zip(slots, read(y + g * noise, n_bits, path, raw=True), marked):
             if m and len(rx):
-                out += [(snr, v / g, b) for v, b in zip(rx, s.bits)]
+                out += [(snr, rx[i] / g, s.bits[i]) for i in places(path, s.slot_idx, n_bits)]
     return out
 
 
@@ -133,13 +155,16 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--noise", action="store_true")
     ap.add_argument("--listen", metavar="DIR")
+    ap.add_argument("--mode", default="all", choices=("all", "A", "B", "H"))
     ap.add_argument("--json", metavar="FILE")
     a = ap.parse_args()
     with open(os.path.join(DATA, "corpus_manifest.json")) as f:
         clips = [(c["id"], os.path.join(DATA, c["path"])) for c in json.load(f)["clips"]]
     result = {}
     with ProcessPoolExecutor() as pool:
-        for n_bits, name in ((4, "Mode A"), (2, "Mode B")):
+        for n_bits, name in ((4, "Mode A"), (2, "Mode B"), (BITS_V2, "Mode H")):
+            if a.mode not in ("all", name[-1]):
+                continue
             rows = list(pool.map(_job, [("gate", c, p, n_bits) for c, p in clips]))
             result[name] = rows
             print(f"\n**{name}**\n\n| Clip | PESQ drop (nb) | PESQ drop (wb) | STOI drop | PAPR change, dB "

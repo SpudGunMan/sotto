@@ -241,6 +241,10 @@ def main(argv=None):
     ap.add_argument("--asr", default=os.environ.get("NASCOSTO_ASR", ""))
     ap.add_argument("--transcripts")
     ap.add_argument("--corpus", choices=("human", "synth"), default="human")
+    ap.add_argument("--cues", choices=("standin", "c5"), default="standin",
+                    help="standin: c6_synth/cues.py with C5-gate pitch errors; c5: C5's WmReceiver")
+    ap.add_argument("--channel", choices=("standin", "c4"), default="standin",
+                    help="standin: band-pass + in-band AWGN; c4: C4's HfSsbChannel, ssb_crystal8, df +50 Hz")
     ap.add_argument("--espeak", action="store_true", help="spell with espeak-ng (as the voices were trained)")
     ap.add_argument("--experiments", action="store_true")
     ap.add_argument("--wav-dir")
@@ -265,9 +269,19 @@ def main(argv=None):
         for snr in a.snrs:
             s_raw, s_b, w_raw, w_b = [], [], [], []
             for cid, x, text, ev, an in clips:
-                z = channel(x, snr)
-                f0, vp = C.degrade_pitch(an["f0"], an["voiced_prob"], seed=1)
-                cs = C.extract(z, f0, vp)
+                if a.channel == "c4":
+                    from nascosto.c4_channel import HfSsbChannel
+                    from nascosto.contracts import ChannelConfig
+                    z = HfSsbChannel().apply(x, ChannelConfig(snr_db=snr, cfo_hz=50.0, filter_preset="ssb_crystal8",
+                                                              seed=7))
+                else:
+                    z = channel(x, snr)
+                if a.cues == "c5":
+                    from nascosto.c5_wm_rx import WmReceiver
+                    _, cs = WmReceiver().demodulate(z, 16000, 4)
+                else:
+                    f0, vp = C.degrade_pitch(an["f0"], an["voiced_prob"], seed=1)
+                    cs = C.extract(z, f0, vp)
                 e2 = ev if fn is None else fn(ev, z)
                 y = HybridSynth(C6Config()).reconstruct(e2, cs, z)
                 s_raw.append(stoi(x, z, 16000))
