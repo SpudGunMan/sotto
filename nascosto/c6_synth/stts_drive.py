@@ -21,6 +21,11 @@ from tts import stts_ref as R
 VOICE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "c", "tts", "voices"))
 DEFAULT_VOICE = "sweet"
 FRAME_MS = 20
+# The voice's sound for a token starts about this much before the token's first frame (it learned
+# Kokoro's alignment). PhonemeEvents carry acoustic times (C1's aligner is checked against TIMIT
+# labels), so C6 places each token's frames this much after its event; measured on C1's oracle
+# events, STOI peaked at +30..40 ms on all 7 clips.
+VOICE_LAG_MS = 35
 
 
 @functools.lru_cache(maxsize=4)

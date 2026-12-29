@@ -82,7 +82,7 @@ def talker():
     x = np.concatenate([lead, y, lead]).astype(np.float32)
     x *= 0.1 / np.sqrt(np.mean(x ** 2))
     tb = 300.0 + np.concatenate([[0], np.cumsum(frames)]) * 20.0
-    ev = AL.events_from_bounds(ids, tb)
+    ev = AL.events_from_bounds(ids, tb, lag_ms=D.VOICE_LAG_MS)
     return x, ev, A.analyse_clean(x)
 
 
@@ -133,6 +133,21 @@ def test_events_to_frames_fills_gaps_and_clips_overlaps():
     assert R.SYM_TO_ID[" "] in ids                        # the 230 ms gap became a word space
     assert not covered[:5].any() and covered[5:10].all()
     assert frames[ids.index(10)] == 0                      # a 5 ms stress mark gets no frame
+
+
+def test_events_to_frames_filler_is_not_doubled():
+    sp = R.SYM_TO_ID[" "]
+    ev = [PhonemeEvent(R.BOS_ID, 35, 65), PhonemeEvent(30, 100, 100), PhonemeEvent(sp, 300, 1), PhonemeEvent(31, 301, 99)]
+    ids, frames, covered, conf = events_to_frames(ev, 25)
+    assert ids == [R.BOS_ID, 30, sp, 31, R.EOS_ID]        # no BOS before BOS, no space before a space
+
+
+def test_prosody_tokens_get_frames():
+    from nascosto.c6_synth.synth import restore_prosody_frames
+    sp = R.SYM_TO_ID[" "]
+    ids = [R.BOS_ID, 30, sp, 31, R.EOS_ID]
+    out = restore_prosody_frames(ids, np.array([2, 5, 0, 6, 2]), np.array([2, 4, 2, 5, 2]))
+    assert out[2] >= 1 and out.sum() == 15 and (out >= 1).all()
 
 
 def test_frame_grid_matches_contract():

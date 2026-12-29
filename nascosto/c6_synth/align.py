@@ -111,7 +111,13 @@ def tts_render(ids, frames=None, name: str = D.DEFAULT_VOICE):
     return y, frames
 
 
-def events_from_bounds(ids, bounds_ms) -> list[PhonemeEvent]:
+def events_from_bounds(ids, bounds_ms, lag_ms: float = 0.0) -> list[PhonemeEvent]:
+    """Token bounds (ms, len(ids) + 1) -> events; lag_ms is taken off every inner bound, to turn the
+    voice's frame times into acoustic times (stts_drive.VOICE_LAG_MS)."""
+    bounds_ms = np.asarray(bounds_ms, float).copy()
+    if lag_ms:
+        bounds_ms[1:-1] = np.maximum(bounds_ms[1:-1] - lag_ms, 0.0)
+        bounds_ms = np.maximum.accumulate(bounds_ms)
     ev = []
     for k, pid in enumerate(ids):
         s, e = int(round(bounds_ms[k])), int(round(bounds_ms[k + 1]))
@@ -138,4 +144,4 @@ def align(x16: np.ndarray, text: str, name: str = D.DEFAULT_VOICE, espeak: bool 
     rb = np.interp(tb, np.arange(len(Ft) + 1), np.r_[m, len(Fr)]) * 10.0
     rb[0], rb[-1] = 0.0, len(x16) / 16.0
     rb = np.maximum.accumulate(rb)
-    return events_from_bounds(ids, rb)
+    return events_from_bounds(ids, rb, lag_ms=D.VOICE_LAG_MS)
