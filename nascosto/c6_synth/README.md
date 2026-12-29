@@ -66,6 +66,26 @@ spelling. Channel: 300-2700 Hz band-pass, in-band AWGN against mean TX power (C4
 - Adding the voice's out-of-band bands to the analog path lifted STOI by 0.03 but cost 8 WER
   points, so it is off (`oob_fill`).
 
+### With C5's real cues
+
+C5's `WmReceiver` (sotto PR #225, branch `claude/project-thread-7pawlb`) in place of the stand-in,
+same channel and oracle phonemes (`gate.py --cues c5`):
+
+| SNR | STOI raw | STOI boosted | WER raw | WER boosted |
+| --- | --- | --- | --- | --- |
+| -6 dB | 0.477 | 0.587 | 91.0% | 6.6% |
+| -3 dB | 0.525 | 0.607 | 73.9% | 7.9% |
+| 0 dB | 0.576 | 0.622 | 40.3% | 8.1% |
+| +3 dB | 0.627 | 0.643 | 21.8% | 9.8% |
+| +6 dB | 0.675 | 0.657 | 13.6% | 11.1% |
+| +10 dB | 0.733 | 0.730 | 8.4% | 9.5% |
+| +15 dB | 0.788 | 0.787 | 6.1% | 5.8% |
+| +30 dB | 0.855 | 0.854 | 4.6% | 4.6% |
+
+C5 floors silent frames at `snr_db` -30, which made the first long-term SNR estimate read 15 dB
+low (calls stayed on synthesis at +15 dB, WER 17%). The noise level is now one median per call
+over frames off the floor, and both cue sources read within 1.5 dB of each other.
+
 ## Fewer or coarser phonemes (0 dB, -3 dB)
 
 The corpus averages 11.7 phonemes and 18.3 tokens per second (with stress marks and word spaces).
@@ -99,7 +119,6 @@ spare bits are better spent on FEC than on durations.
 ## Running
 
     python -m pytest -q nascosto/tests/test_c6_synth.py      # ~7 s, no ASR
-    python -m nascosto.c6_synth.gate --espeak --asr parakeet:DIR --snrs -3 0 [--experiments] [--corpus synth]
+    python -m nascosto.c6_synth.gate --espeak --asr parakeet:DIR --snrs -3 0 [--cues c5] [--channel c4] [--experiments] [--corpus synth]
 
-To do when C1 and C5 land: swap `align.py` for C1's aligner and `cues.py` for C5's demodulator in
-the gate, and re-tune the band and energy weights (`rk_snr_mid`, `en_snr_mid`) on C5's real cues.
+Still to do when C1 lands: swap `align.py` for C1's aligner in the gate.

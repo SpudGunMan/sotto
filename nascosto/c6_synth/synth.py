@@ -275,23 +275,26 @@ class HybridSynth:
         return np.r_[y, np.zeros(max(0, n16 - len(y)))][:n16].astype(np.float32)
 
     def long_term_snr(self, cues, n10):
-        """Channel SNR per frame: speech power over noise power (from each cue's energy_db and
-        snr_db), power-averaged over a sliding window, so the blend follows the channel and not
-        the syllables."""
-        ps = np.zeros(n10)
-        pn = np.zeros(n10)
+        """Channel SNR per frame: speech power (each cue's energy_db, power-averaged over a sliding
+        window) over one noise level for the call (the median of energy_db - snr_db over frames
+        whose snr_db is off its floor). Noise is taken as stationary within a call; a fade moves
+        the speech power. So the blend follows the channel and not the syllables, and frames a
+        demodulator floors (C5 reads silent frames as snr_db -30) don't swamp the noise estimate."""
+        en = np.full(n10, -60.0)
+        sn = np.full(n10, -30.0)
         for c in cues:
             if 0 <= c.frame_idx < n10:
-                ps[c.frame_idx] = 10 ** (c.energy_db / 10)
-                pn[c.frame_idx] = 10 ** ((c.energy_db - c.snr_db) / 10)
+                en[c.frame_idx] = c.energy_db
+                sn[c.frame_idx] = c.snr_db
+        ok = sn > -25.0
+        noise_db = float(np.median((en - sn)[ok])) if ok.sum() >= 10 else float(np.median(en - sn))
+        ps = 10 ** (en / 10)
         h = self.cfg.analog_window_frames // 2
         cs = np.concatenate([[0.0], np.cumsum(ps)])
-        cn = np.concatenate([[0.0], np.cumsum(pn)])
         lo = np.clip(np.arange(n10) - h, 0, n10)
         hi = np.clip(np.arange(n10) + h + 1, 0, n10)
-        num = cs[hi] - cs[lo]
-        den = cn[hi] - cn[lo]
-        return 10 * np.log10(np.maximum(num, 1e-12) / np.maximum(den, 1e-12))
+        mean = (cs[hi] - cs[lo]) / np.maximum(hi - lo, 1)
+        return 10 * np.log10(np.maximum(mean, 1e-12)) - noise_db
 
     def switch(self, lt):
         """Analog (1) or synth (0) per frame. The call starts on the path its median SNR picks and
