@@ -48,12 +48,19 @@ def ref(j, m):
 
 
 UNVOICED = float(os.environ.get("UNVOICED", "0.42"))
+TRACKER = os.environ.get("TRACKER", "clean")
 
 
 def track(y8, unvoiced):
     """Pitch per 10 ms frame, 0 unvoiced, from noisy 300-2700 Hz audio."""
-    t = pitch.PitchTracker(300.0, 2700.0)
-    t.unvoiced = unvoiced
+    if TRACKER == "noisy":
+        from .. import noisy_pitch
+        t = noisy_pitch.NoisyPitchTracker(300.0, 2700.0)
+        if "UNVOICED" in os.environ:
+            t.unvoiced = unvoiced
+    else:
+        t = pitch.PitchTracker(300.0, 2700.0)
+        t.unvoiced = unvoiced
     t.push(np.concatenate([y8, np.zeros(800)])); t.flush()
     return np.array([f if v else 0.0 for f, v in t.decided()])
 
