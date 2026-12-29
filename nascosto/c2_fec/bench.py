@@ -12,9 +12,9 @@ Channel model
               p = Q(sqrt(2 Es/N0)), Es the energy of one coded bit in a slot
 
 Eb/N0
-  Eb = all energy sent for a block / its payload bits, so CRC, code and rounding are paid for.
-  A voiced slot costs its energy even if the receiver misses it. An unvoiced slot carries no
-  mark, so it costs nothing. ("coded" Eb/N0 counts the CRC as information too.)
+  Eb = energy of every coded bit sent / payload bits sent, so CRC, code and the voiced slots that
+  fill up a block's last step are all paid for. A slot the receiver misses still cost its energy.
+  An unvoiced slot carries no mark, so it costs nothing.
 
 SPDX-License-Identifier: MIT
 """
@@ -25,7 +25,7 @@ import json
 import os
 import time
 from math import erfc, sqrt
-from multiprocessing import Pool
+from multiprocessing import get_context
 
 for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):      # the pool is the parallelism
     os.environ.setdefault(_v, "1")
@@ -42,6 +42,11 @@ with open(os.path.join(HERE, "speech_masks.json")) as _f:
     SPEECH = json.load(_f)["masks"]
 
 
+def workers(n=None):
+    """A process pool. Spawned: a fork inherits numpy's threads, and can hang."""
+    return get_context("spawn").Pool(n)
+
+
 def raw_ber(esn0):
     return 0.5 * erfc(sqrt(esn0))
 
@@ -52,11 +57,6 @@ def esn0_for_ber(p):
         mid = (lo + hi) / 2
         lo, hi = (mid, hi) if raw_ber(mid) > p else (lo, mid)
     return lo
-
-
-def esn0_for_ebn0(db, cfg, bps, coded=False):
-    bits = cfg.n_info if coded else 8 * cfg.block_bytes
-    return 10 ** (db / 10) * bits / (cfg.voiced_slots(bps) * bps)
 
 
 def runs(rng, n, share, run=RUN):
@@ -115,32 +115,32 @@ def as_slots(q, hear, bps):
 
 def run_link(args):
     """One message through the link: counts to add up."""
-    cfg, bps, esn0, n_blocks, share, mismatch, lost, wild, seed = args
+    cfg, bps, level, n_blocks, share, mismatch, lost, wild, seed = args
     rng, fec = np.random.default_rng(seed), SlotFec(cfg)
-    slots = int(1.3 * n_blocks * cfg.voiced_slots(bps) / (0.33 if share == "speech" else share)) + 100
-    if cfg.layout == "fixed":
-        slots = n_blocks * cfg.fixed_slots(bps)
+    slots = int(1.4 * n_blocks * (cfg.voiced_slots(bps) + cfg.step / 3) / (0.33 if share == "speech" else share)) + 100
     mask = runs(rng, slots, share)
     n_blocks = min(n_blocks, fec.capacity_bytes(mask, bps) // cfg.block_bytes)
     msg = rng.bytes(n_blocks * cfg.block_bytes)
     tx = fec.encode_slots(msg, mask, bps)
     used = max((t.slot_idx for t in tx if t.n_bits), default=0) + 1
+    # level: ("esn0", ratio) or ("ebn0", dB)
+    esn0 = level[1] if level[0] == "esn0" else 10 ** (level[1] / 10) * 8 * len(msg) / sum(t.n_bits for t in tx)
     rx = receive(rng, tx, misread(rng, mask, mismatch), esn0, bps, runs(rng, slots, lost) if lost else None, wild)
-    got = {b.block_idx: b for b in fec.decode_slots(rx[:used + 1]) if b.crc_ok}
+    got = {b.block_idx: b for b in fec.decode_slots(rx[:used + 8]) if b.crc_ok}
     sent = {i: msg[i * cfg.block_bytes:(i + 1) * cfg.block_bytes] for i in range(n_blocks)}
     right = [i for i in sent if i in got and got[i].payload == sent[i]]
     spans = [got[i].end_slot - got[i].start_slot + 1 for i in right]
-    return dict(sent=n_blocks, right=len(right), wrong=len(got) - len(right), slots=used, spans=spans,
+    return dict(esn0=esn0, sent=n_blocks, right=len(right), wrong=len(got) - len(right), slots=used, spans=spans,
                 first=int(0 in right))
 
 
-def link(pool, cfg, bps=4, esn0=1.0, share=0.5, mismatch=0.05, lost=0.0, wild=False, blocks=1200, per=40, seed=1):
-    jobs = [(cfg, bps, esn0, per, share, mismatch, lost, wild, [seed, i]) for i in range(-(-blocks // per))]
+def link(pool, cfg, bps, level, share=0.5, mismatch=0.05, lost=0.0, wild=False, blocks=1200, per=40, seed=1):
+    jobs = [(cfg, bps, level, per, share, mismatch, lost, wild, [seed, i]) for i in range(-(-blocks // per))]
     r = pool.map(run_link, jobs, chunksize=1)
     tot = {k: sum(x[k] for x in r) for k in ("sent", "right", "wrong", "slots", "first")}
     spans = np.concatenate([x["spans"] for x in r]) if tot["right"] else np.zeros(1)
     bler = 1 - tot["right"] / tot["sent"]
-    return dict(bler=round(bler, 4), se=round(sqrt(max(bler * (1 - bler), 1 / tot["sent"]) / tot["sent"]), 4),
+    return dict(raw_ber=round(raw_ber(np.mean([x["esn0"] for x in r])), 3), bler=round(bler, 4), se=round(sqrt(max(bler * (1 - bler), 1 / tot["sent"]) / tot["sent"]), 4),
                 wrong=tot["wrong"], blocks=tot["sent"],
                 net_bps=round(8 * cfg.block_bytes * tot["right"] / (tot["slots"] * SLOT_S), 1),
                 block_s=round(float(np.mean(spans)) * SLOT_S, 2),
@@ -225,24 +225,13 @@ def bench_gate(pool):
                 for db in ((4.5,) if bps == 2 else (3.0, 4.5, 6.0, 8.0)):
                     if bps == 2 and mm != "5% of slots":
                         continue
-                    es = esn0_for_ebn0(db, cfg, bps)
-                    r = link(pool, cfg, bps, es, blocks=2000, **kw)
-                    yield dict(mode="A" if bps == 4 else "B", rate=name, mismatch=mm, ebn0=db,
-                               raw_ber=round(raw_ber(es), 3), **r)
+                    r = link(pool, cfg, bps, ("ebn0", db), blocks=2000, **kw)
+                    yield dict(mode="A" if bps == 4 else "B", rate=name, mismatch=mm, ebn0=db, **r)
     # the other reading: half of the slots the sender marked never arrive
     for name, rate in RATES.items():
         cfg = FecConfig(rate=rate)
-        r = link(pool, cfg, 4, esn0_for_ebn0(4.5, cfg, 4), mismatch=0.0, lost=0.5, blocks=800)
+        r = link(pool, cfg, 4, ("ebn0", 4.5), mismatch=0.0, lost=0.5, blocks=800)
         yield dict(mode="A", rate=name, mismatch="none, 50% of marked slots lost", ebn0=4.5, **r)
-
-
-def bench_layouts(pool):
-    """Why the layout is what it is."""
-    for lay in ("adaptive", "packed", "fixed"):
-        cfg = FecConfig(layout=lay)
-        for mm in ("none", "5% of edges", "5% of slots"):
-            r = link(pool, cfg, 4, esn0_for_ebn0(4.5, cfg, 4), blocks=2000, **MISMATCH[mm])
-            yield dict(layout=lay, mismatch=mm, ebn0=4.5, **r)
 
 
 def bench_table(pool):
@@ -253,8 +242,8 @@ def bench_table(pool):
             on = np.mean(runs(np.random.default_rng(0), 10**6, share))
             ceiling = round(capacity(es) * on * 4 / SLOT_S, 1)
             for name, rate in RATES.items():
-                r = link(pool, FecConfig(rate=rate), 4, es, share=share, blocks=800)
-                yield dict(voiced=share, raw_ber=ber, rate=name, ceiling_bps=ceiling, **r)
+                r = link(pool, FecConfig(rate=rate), 4, ("esn0", es), share=share, blocks=800)
+                yield dict(voiced=share, rate=name, ceiling_bps=ceiling, **r)
 
 
 def bench_lookahead(pool):
@@ -263,8 +252,8 @@ def bench_lookahead(pool):
         for name in ("1/2", "1/3"):
             cfg = FecConfig(block_bytes=nbytes, crc_bits=crc_bits, rate=RATES[name])
             for ber in (0.05, 0.12):
-                r = link(pool, cfg, 4, esn0_for_ber(ber), blocks=1200)
-                yield dict(payload_bits=8 * nbytes, crc=crc_bits, rate=name, raw_ber=ber, **r)
+                r = link(pool, cfg, 4, ("esn0", esn0_for_ber(ber)), blocks=1200)
+                yield dict(payload_bits=8 * nbytes, crc=crc_bits, rate=name, **r)
 
 
 def bench_false(pool, blocks=100_000):
@@ -275,7 +264,7 @@ def bench_false(pool, blocks=100_000):
             yield dict(code=name, **r)
 
 
-WHAT = {"gate": bench_gate, "layouts": bench_layouts, "table": bench_table,
+WHAT = {"gate": bench_gate, "table": bench_table,
         "lookahead": bench_lookahead, "false": bench_false}
 
 
@@ -285,7 +274,7 @@ def main():
     ap.add_argument("--procs", type=int, default=os.cpu_count())
     ap.add_argument("--out", default=os.path.join(HERE, "measured.json"))
     a = ap.parse_args()
-    with Pool(a.procs) as pool:
+    with workers(a.procs) as pool:
         for w in a.what:
             t0 = time.time()
             rows = []

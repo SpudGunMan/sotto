@@ -1,11 +1,12 @@
 """Block layout for C2: sizes, CRC with the block number folded in, whitening, and the slot map.
 
-A block is `block_bytes` of payload and a `crc_bits` CRC, coded at rate 1/4 (conv.py). Its coded
-bits are laid out on the slot grid that starts at the block's first voiced slot: bit b of the slot
-`j` places later is always coded bit map(j, b), whether or not the slots between were voiced. The
-sender moves on to the next block once it has filled enough voiced slots for the wanted code rate.
-So a slot the two ends disagree about costs that slot and nothing after it, while the block still
-gets longer or shorter with the talking.
+A block is `block_bytes` of payload and a `crc_bits` CRC, coded at rate 1/4 (conv.py). It takes a
+whole number of steps of `step` slots: as many as the sender needs to fill enough voiced slots for
+the wanted code rate, so it is short in steady talking and long across a pause. Its coded bits sit
+on that stretch of the fixed slot grid: bit b of the block's slot j is always coded bit map(j, b),
+voiced or not. The receiver never counts voiced slots to find its place. It only has to guess how
+many steps a block took, and the CRC tells it when it guessed right. A slot the two ends disagree
+about costs that slot and nothing after it.
 
 The block number (modulo 4) and the count of padding bytes in a message's last block are XORed
 into the CRC. They cost no bits on the air, about two bits of the CRC's false-alarm protection.
@@ -22,7 +23,6 @@ from . import conv
 
 CRC_POLY = {8: 0x07, 12: 0x80F, 16: 0x1021}
 SEQ_MOD = 4                                 # block number carried in the CRC
-LAYOUTS = ("adaptive", "fixed", "packed")
 
 
 @dataclass(frozen=True)
@@ -31,42 +31,35 @@ class FecConfig:
     block_bytes: int = 4
     crc_bits: int = 12
     rate: float = 0.5           # (payload + CRC) bits / coded bits sent in voiced slots
-    # adaptive: see the module text. For comparison only: fixed = every block takes the same
-    # number of slots, voiced or not; packed = positions count voiced slots only
-    layout: str = "adaptive"
-    fixed_voicing: float = 0.5  # fixed layout: the voiced share its block length allows for
+    step: int = 8               # slots; blocks start and end on multiples of this
     max_span: int = 256         # slots a block may stretch over; a longer pause starts it again
-    # how far the receiver trusts a slot: the first and last of a voiced run, and those near the
-    # block's end, where the two ends' counts of voiced slots differ by about end_blur (1 sigma)
+    # how far the receiver trusts the first and last slot of a voiced run, where voicing is misread
     edge_trust: float = 0.95
-    end_blur: float = 1.5
     # soft agreement (1 = every value heard fits the decoded block) asked of the mean of two
     # blocks that vouch for each other, and of a block on its own, above what noise reaches
     pair_margin: float = 0.05
     single_margin: float = 0.15
 
     def __post_init__(self):
-        if self.layout not in LAYOUTS or self.crc_bits not in CRC_POLY:
-            raise ValueError(f"unknown layout or CRC size: {self.layout}, {self.crc_bits}")
-        if not (1.0 / conv.M <= self.rate <= 1.0) or self.block_bytes < 1:
-            raise ValueError(f"rate {self.rate} or block_bytes {self.block_bytes} out of range")
+        if self.crc_bits not in CRC_POLY:
+            raise ValueError(f"crc_bits must be one of {sorted(CRC_POLY)}: {self.crc_bits}")
+        if not (1.0 / conv.M <= self.rate <= 1.0) or self.block_bytes < 1 or self.max_span % self.step:
+            raise ValueError(f"rate {self.rate}, block_bytes {self.block_bytes} or max_span {self.max_span} out of range")
 
     @property
     def n_info(self) -> int:
         return 8 * self.block_bytes + self.crc_bits
 
-    @property
-    def noise_quality(self) -> float:
-        """Median agreement of a block decoded from noise: the lower the rate, the less the code
-        can bend to fit it. Measured 0.84, 0.754 and 0.713 at rates 1/2, 1/3 and 1/4."""
-        return 0.585 + 0.51 * self.rate
-
     def voiced_slots(self, bps: int) -> int:
-        """Voiced slots the sender fills per block."""
+        """Voiced slots a block has at least. It keeps those left in its last step as well."""
         return ceil(self.n_info / self.rate / bps - 1e-9)
 
-    def fixed_slots(self, bps: int) -> int:
-        return ceil(self.voiced_slots(bps) / self.fixed_voicing - 1e-9)
+
+def noise_quality(rate):
+    """Median agreement of a block decoded from noise: the more coded bits were heard for each
+    information bit, the less the code can bend to fit them. Measured 0.84, 0.754 and 0.713 at
+    rates 1/2, 1/3 and 1/4."""
+    return 0.585 + 0.51 * np.minimum(rate, 0.8)
 
 
 # -------------------------------------------------------------------------------------- CRC
