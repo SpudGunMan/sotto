@@ -93,7 +93,8 @@ def test_round_trip(cfg, size):
     for t in tx:
         t.validate()
     assert [t.slot_idx for t in tx] == list(range(-(-size // cfg.block_bytes) * cfg.span))
-    out = fec.decode_hiss(hiss_rx(tx))
+    out = fec.decode_hiss(hiss_rx(tx), pattern_row=0)
+    assert out == fec.decode_hiss(hiss_rx(tx))
     assert joined(out) == msg and [b.block_idx for b in out] == list(range(len(out)))
     assert all((b.start_slot, b.end_slot) == (k * cfg.span, (k + 1) * cfg.span - 1) for k, b in enumerate(out))
 
@@ -133,32 +134,35 @@ def test_capacity():
 
 
 def test_joining_late_and_losing_blocks():
-    """The receiver's slot numbers are right modulo 64 only. A block lost in between is reported."""
+    """The receiver counts slots from where it started, 5 into the message, as C5 does. A block lost in between
+    is reported."""
     fec, msg = HissFec(), message(56)
-    rx = weak(fec.encode_hiss(msg, 1000), 0.03, shift=-64)
-    out = fec.decode_hiss([s for s in rx if s.slot_idx >= 5 and not 330 <= s.slot_idx < 440])
-    assert [b.crc_ok for b in out] == [True, True, False, True, True, True]
-    assert joined(out) == msg[8:24] + msg[32:] and out[0].start_slot == 64
-    assert np.all(np.diff([b.block_idx for b in out]) == 1)
+    rx = [s for s in weak(fec.encode_hiss(msg, 1000), 0.03, shift=-5) if s.slot_idx >= 0 and not 390 <= s.slot_idx < 500]
+    for row in (5, 69, None):
+        out = fec.decode_hiss(rx, pattern_row=row)
+        assert [b.crc_ok for b in out] == [True, True, False, True, True, True]
+        assert joined(out) == msg[8:24] + msg[32:]
+        assert [(b.block_idx, b.start_slot) for b in out] == [(k, 128 * k - 5) for k in range(1, 7)]
+    assert not fec.decode_hiss(rx, pattern_row=6)           # the wrong row finds nothing
 
 
 @pytest.mark.parametrize("cfg", [HissConfig(), HissConfig(span=96)])
 def test_streaming_gives_the_same(cfg):
     fec, msg = HissFec(cfg), message(40)
-    h, w = weak(fec.encode_hiss(msg, 1000), 0.02), wm_rx(fec.encode_slots(msg, MASK), 0.05, 0.1 ** 0.5)[:5 * cfg.span]
-    d, out, most = HissDecoder(cfg), [], 0
+    h, w = weak(fec.encode_hiss(msg, 1000), 0.04), wm_rx(fec.encode_slots(msg, MASK), 0.05, 0.1 ** 0.5)[:5 * cfg.span]
+    d, out, most = HissDecoder(cfg, 0), [], 0
     for i in range(0, len(h), 7):
         new = d.push(h[i:i + 7], w[i:i + 7])
         assert all(b.end_slot < i + 7 for b in new)         # as soon as its last slot is in
         out += new
         most = max(most, len(d.llr))
-    assert out == fec.decode_hiss(h, w) and joined(out) == msg
+    assert out == fec.decode_hiss(h, w, 0) and joined(out) == msg
     assert most <= cfg.span + 64 + 7                        # old slots are dropped
 
 
 def test_noise_gives_no_blocks():
     """2,000 blocks' worth of noise: about 1 CRC pass, and none believed."""
-    d, rng, passes = HissDecoder(), np.random.default_rng(8), []
+    d, rng, passes = HissDecoder(pattern_row=0), np.random.default_rng(8), []
     for _ in range(4):
         passes += [x[2] for x in d._decode(np.arange(1000), rng.normal(size=(1000, 512)))]
     assert len(passes) < 12 and not any(m >= d.cfg.margin for m in passes)

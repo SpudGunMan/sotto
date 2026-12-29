@@ -11,15 +11,19 @@ room = fec.hiss_capacity_bytes(n_slots)
 hiss = fec.encode_hiss(payload[:room], n_slots)     # raises PayloadTooLong when it doesn't fit
 modeh = fec.encode_slots(payload[:room], mask)      # the same blocks for Mode H; mask: C3's voiced_mask(pcm)
 marked = PitchPhaseEmbedder().embed(pcm, modeh, hiss=hiss)
-blocks = fec.decode_hiss(hiss_rx, modeh_rx)         # or decode_hiss(hiss_rx), or decode_slots(modeh_rx)
+
+rx = WmReceiver()                                   # C5
+hiss_rx, (modeh_rx, cues) = rx.demodulate_hiss(heard), rx.demodulate(heard, bits_per_slot=48)
+blocks = fec.decode_hiss(hiss_rx, modeh_rx, rx.last_hiss["pattern_row"])
 ```
 
-`HissDecoder` is the same receiver a few slots at a time. It keeps one block of slots in memory.
+`decode_hiss` works without Mode H's slots and without the pattern row, and `decode_slots` takes Mode H's slots alone. `HissDecoder` is the same receiver a few slots at a time. It keeps one block of slots in memory.
 
 ## Results in short
 
 - **At 0 dB, 95% of blocks arrive with both carriers read,** and 93% with the hiss alone, at the default layout: 8 bytes
   every 4.1 s, 15.6 bit/s. At -3 dB it is 82% and 69%, at -6 dB 41% and 27%.
+- **It works through C5,** which finds the slots, tuning and static by itself: 93% at 0 dB, 78% at -3 dB, 29% at -6 dB.
 - **Slower layouts reach lower.** 8 bytes every 6.1 s (10.4 bit/s) get 97% through at -3 dB, and every 8.2 s (7.8 bit/s)
   94% at -6 dB.
 - **Fading costs 5 to 6 dB:** at 0 dB the default gets 52% through mild fading and 56% through moderate.
@@ -41,19 +45,19 @@ blocks = fec.decode_hiss(hiss_rx, modeh_rx)         # or decode_hiss(hiss_rx), o
 - **Whitening.** Each place is XORed with a bit of xorshift32 (13, 17, 5) seeded with `0x4E415346`, 32 bits a step, highest first,
   starting again with each block. It doesn't repeat inside a block. So a block read half its length off is noise,
   though the copies of its bits would line up.
-- **Finding blocks.** Reading the hiss already takes the slot number modulo 64. So a block can start only at every 64th
-  slot, or every 32nd for spans like 96. The receiver tries those, and there is no sync word. With Mode H alone it tries
-  every slot, and asks for a clearer fit.
+- **Finding blocks.** There is no sync word. C5 knows the sender's slot number modulo 64 from the hiss's pattern
+  (`pattern_row`), so a block can start only at every 64th slot, or every 32nd for spans like 96, and the receiver tries
+  those. Without the pattern row, or with Mode H alone, it tries every slot and asks for a clearer fit.
 - **Believing them.** A CRC pass must also fit what was heard better than chance would (`framing.surprise`). Noise that passes
   the CRC scores 11 bits below that line, give or take 3. A block that follows an accepted one at the right distance may be
   6 bits below it.
 
-**What C2 relies on.** `HissSlotRx.slot_idx` must equal the sender's slot number modulo 64. The contract doesn't say so, but
-undoing the hiss's `TURNS` needs the same number. Mode H's slots must be numbered like the hiss's. LLRs must be to scale
-between the two carriers and from slot to slot: 1/64 nat for the hiss, 1/16 for Mode H. C2 takes Mode H's at 0.6 of
-their word (`voiced_trust`), which is what C5's turned out to be worth.
+**What C2 relies on.** Mode H's slots must be numbered like the hiss's; C5 does that when it finds the same slot grid for both. Soft
+values must be to scale between the two carriers and from slot to slot. C2 takes the hiss's as 1/64 nat and Mode H's as
+1/16, as C5 gives them, and brings both to nats before it adds them. Mode H's count at 0.6 of their word (`voiced_trust`), which is
+what they turned out to be worth.
 
-`block_idx` counts from the receiver's slot 0. If that is not the message's start, the numbers are off by a constant.
+`block_idx` is right if the receiver joined during the message's first block. If it joined later, all numbers are too low by the same amount.
 
 ## Blocks received, by layout
 
@@ -134,9 +138,23 @@ layout was tried on what was heard, starting at every fourth slot. Neighbouring 
 
 "Wrong" counts blocks accepted with other bytes than were sent, of roughly 2,000 tries a cell. All are at the easier threshold for a block that is due.
 
-## End to end
+## End to end through C5
 
-Real payloads at the default layout, through C3, C4 and back. Each clip is played three times.
+Real payloads at the default layout: C3 sends, C4's crystal filters and noise, C5 reads both carriers with nothing told. The
+recording starts up to 0.3 s into the message. 20 Hz off tune, each clip played three times.
+
+| SNR | Blocks sent | Both | Hiss alone | Both, pattern row not told | Wrong |
+|---|---|---|---|---|---|
+| -6 dB | 59 | 17 | 11 | 17 | 0 |
+| -3 dB | 59 | 46 | 44 | 44 | 0 |
+| 0 dB | 59 | 55 | 55 | 55 | 0 |
+| 3 dB | 59 | 59 | 57 | 59 | 0 |
+
+One recording a clip, so a figure is good to about 10%. Fading wasn't run through C5.
+
+## End to end with C3's reader
+
+The same with C3's `hiss_reader`, which is told where slot 0 is and how loud the static is. C5 reads Mode H.
 
 | Fading | SNR | Blocks sent | Both | Hiss alone | Mode H alone | Wrong | Payload bit/s, both | False blocks, unmarked |
 |---|---|---|---|---|---|---|---|---|
@@ -170,13 +188,15 @@ Turning the soft values at random, as another whitening would, makes many trials
 | Speech at -3 dB | 96,000 | 42 | 0 | 0 |
 | Static | 96,000 | 39 | 0 | 4 |
 
+Without the pattern row there are 128 tries a block, at a threshold 6 bits higher. None of about 11,000 chance CRC passes on white noise,
+made with a shorter CRC to get that many, reached it. The highest was 5.5.
+
 The last column is the easier threshold: about 2 in 100,000 where a message has just ended or faded.
 
-## For C5
+## C3's reader on a clean signal
 
-C3's `hiss_reader` stood in for C5 here. It was told where slot 0 is and how loud the static is, and found the rest.
-Told of an SNR of 50 dB or more it loses the tuning and reads nothing. It reads best when told of no more than 20 dB, on a clean
-signal too, and `hiss_check.py` does that. C5 should keep such a floor.
+Told of an SNR of 50 dB or more, `hiss_reader` loses the tuning and reads nothing. It reads best when told of no more than 20 dB,
+on a clean signal too, and `hiss_check.py` does that.
 
 ## Run it
 
@@ -184,12 +204,13 @@ signal too, and `hiss_check.py` does that. C5 should keep such a floor.
 python -m pytest -q nascosto/tests/test_c2_hiss.py
 python -m nascosto.c2_fec.hiss_check            # the layouts and end to end, 70 minutes on 4 cores
 python -m nascosto.c2_fec.hiss_check false      # false alarms, 15 minutes
+python -m nascosto.c2_fec.hiss_check c5         # end to end through C5, 10 minutes
 ```
 
-One decode takes 19 ms in Python, once every 2 s.
+One decode takes 19 ms in Python, once every 2 s with the pattern row. Without it that is one every slot, 2 ms each in batches.
 
 ## Not done
 
-- Reading through C5, which can't read the hiss yet.
+- Fading through C5.
 - Spreading blocks over each other in time. In a trial it gained a few percent of blocks at 0 dB for twice the wait.
 - Fixed-point arithmetic and the C port.

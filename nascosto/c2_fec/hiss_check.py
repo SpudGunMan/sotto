@@ -2,12 +2,13 @@
 
   python -m nascosto.c2_fec.hiss_check          (needs scipy and soundfile; about 70 minutes on 4 cores)
   python -m nascosto.c2_fec.hiss_check false    (false alarms only, 15 minutes)
+  python -m nascosto.c2_fec.hiss_check c5       (end to end, with C5 reading the hiss, 15 minutes)
 
 First random slots go through once, and every block layout is tried on what was heard, at many places in
 the clips: a coded bit only turns the sign of a slot's soft value, so one recording serves them all. Then
 real payloads go through from end to end. The hiss reader finds the tuning, carrier phase and filters by
-itself, but is told where the slots start and how loud the static is. It stands in for C5, which can't read
-the hiss yet. C5 finds everything for Mode H itself. Everything is 20 Hz off tune, with crystal filters.
+itself, but is told where the slots start and how loud the static is. C5 finds everything for Mode H itself,
+and for the hiss too in the "c5" run. Everything is 20 Hz off tune, with crystal filters.
 SPDX-License-Identifier: MIT
 """
 from __future__ import annotations
@@ -112,12 +113,12 @@ def end_to_end(args):
     y = c3.embed(x, fec.encode_slots(msg, c3.voiced_mask(x)), hiss=fec.encode_hiss(msg, n))
     size, h = fec.cfg.block_bytes, hear(y, snr, fading, 50 + i)
     out = {"slots": n, "sent": len(msg) // size}
-    for name, blocks in (("both", fec.decode_hiss(*h)), ("hiss", fec.decode_hiss(h[0])), ("Mode H", fec.decode_slots(h[1]))):
+    for name, blocks in (("both", fec.decode_hiss(*h, 0)), ("hiss", fec.decode_hiss(h[0], (), 0)), ("Mode H", fec.decode_slots(h[1]))):
         ok = [b for b in blocks if b.crc_ok]
         out[name] = sum(b.payload == msg[size * b.block_idx:size * (b.block_idx + 1)] for b in ok)
         out[name + " wrong"] = len(ok) - out[name]
     h = hear(x, snr, fading, 50 + i)
-    out["false"] = sum(b.crc_ok for b in fec.decode_hiss(*h) + fec.decode_slots(h[1]))
+    out["false"] = sum(b.crc_ok for b in fec.decode_hiss(*h, 0) + fec.decode_slots(h[1]))
     return out
 
 
@@ -145,12 +146,44 @@ def false_alarms(pool, paths, tries=12000):
         print(f"| {name} | {tries * len(paths):,} | {r[0]} | {r[1]} | {r[2]} |", flush=True)
 
 
+def through_c5(args):
+    """End to end with C5 for everything, told nothing: the recording starts up to 0.3 s into the message."""
+    i, path, snr = args
+    x, fec, c3 = talk(path), HissFec(), PitchPhaseEmbedder()
+    n, size = len(x) // 512, fec.cfg.block_bytes
+    msg = np.random.default_rng(200 + i).bytes(fec.hiss_capacity_bytes(n))
+    y = c3.embed(x, fec.encode_slots(msg, c3.voiced_mask(x)), hiss=fec.encode_hiss(msg, n))
+    cut = int(np.random.default_rng(300 + i).integers(0, 4800))
+    y, rx = HfSsbChannel().apply(y, ChannelConfig(snr_db=float(snr), cfo_hz=20.0, filter_preset="ssb_crystal8", seed=70 + i))[cut:], WmReceiver()
+    h, m = rx.demodulate_hiss(y), rx.demodulate(y, bits_per_slot=BITS_V2)[0]
+    row = rx.last_hiss["pattern_row"]
+    out = {"sent": len(msg) // size - (cut > 256)}          # the first is cut short, by half a slot or more
+    for name, blocks in (("both", fec.decode_hiss(h, m, row)), ("hiss", fec.decode_hiss(h, (), row)),
+                         ("no row", fec.decode_hiss(h, m))):
+        ok = [b for b in blocks if b.crc_ok]
+        out[name] = sum(b.payload == msg[size * b.block_idx:size * (b.block_idx + 1)] for b in ok)
+        out[name + " wrong"] = len(ok) - out[name]
+    return out
+
+
+def c5_table(pool, paths):
+    print("| SNR | Blocks sent | Both | Hiss alone | Both, pattern row not told | Wrong |\n" + "|---" * 6 + "|", flush=True)
+    for snr in SNRS:
+        r = pool.map(through_c5, [(i, p, snr) for i, p in enumerate(paths)], chunksize=1)
+        t = {k: sum(x[k] for x in r) for k in r[0]}
+        print(f"| {snr} dB | {t['sent']} | {t['both']} | {t['hiss']} | {t['no row']} | "
+              f"{t['both wrong']}/{t['hiss wrong']}/{t['no row wrong']} |", flush=True)
+        print("   ", r, file=sys.stderr)
+
+
 def main():
     with open(os.path.join(DATA, "corpus_manifest.json")) as f:
         paths = [c["path"] if os.path.isabs(c["path"]) else os.path.join(DATA, c["path"]) for c in json.load(f)["clips"]]
     with workers() as pool:
         if "false" in sys.argv[1:]:
             return false_alarms(pool, paths)
+        if "c5" in sys.argv[1:]:
+            return c5_table(pool, paths)
         heard = {}
         for fading in FADING:
             for snr in SNRS:

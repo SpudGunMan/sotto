@@ -41,7 +41,7 @@ class HissConfig:
     # over 1 once in a thousand
     margin: float = 0.0
     next_margin: float = -6.0   # of one that follows the last at once or some whole blocks later
-    blind_margin: float = 6.0   # instead of margin where every slot is tried as a start (Mode H alone)
+    blind_margin: float = 6.0   # instead of margin where every slot is tried as a start
     voiced_trust: float = 0.6   # C5 is surer of Mode H's bits than it should be, by about this much
 
     def __post_init__(self):
@@ -135,27 +135,33 @@ class HissFec:
                 for j, v in enumerate(voiced_mask)]
 
     # ----------------------------------------------------------------------------- receive
-    def decode_hiss(self, slots: Sequence[HissSlotRx], voiced: Sequence[WmSlotRx] = ()) -> list[DecodedBlock]:
+    def decode_hiss(self, slots: Sequence[HissSlotRx], voiced: Sequence[WmSlotRx] = (),
+                    pattern_row: int | None = None) -> list[DecodedBlock]:
         """Every block found, in order. voiced: Mode H's slots, if they were read too, numbered like the
-        hiss's. A block missed between two found ones is reported with crc_ok False and an empty payload."""
-        return HissDecoder(self.cfg).push(slots, voiced)
+        hiss's. pattern_row: the sender's number, modulo 64, of the slot the receiver calls 0. C5 knows it
+        (last_hiss["pattern_row"]). It saves work and finds a few more blocks at the start; without it
+        every slot is tried. A block missed between two found ones is reported with crc_ok False and an
+        empty payload."""
+        return HissDecoder(self.cfg, pattern_row).push(slots, voiced)
 
     def decode_slots(self, slots: Sequence[WmSlotRx]) -> list[DecodedBlock]:
         """The same with Mode H alone."""
-        return HissDecoder(self.cfg, any_start=True).push((), slots)
+        return HissDecoder(self.cfg).push((), slots)
 
 
 class HissDecoder:
     """The receiver, a few slots at a time. push() returns the blocks that ended in what was pushed.
 
-    Reading the hiss gives the slot number modulo 64, since its known pattern repeats after that many
-    slots. So blocks can only start at a few places: every 64 slots, or 32 for a span like 96. With Mode
-    H alone nothing says so, and any_start tries every slot."""
+    Whoever reads the hiss finds the sender's slot number modulo 64, since the hiss's known pattern repeats
+    after that many slots. Given that as pattern_row, blocks can only start at a few places: every 64 slots, or
+    32 for a span like 96. Without it, or with Mode H alone, a block can start at any slot."""
 
-    def __init__(self, cfg: HissConfig | None = None, any_start: bool = False):
+    def __init__(self, cfg: HissConfig | None = None, pattern_row: int | None = None):
         self.cfg = cfg or HissConfig()
-        self.margin = self.cfg.blind_margin if any_start else self.cfg.margin
-        self.step = 1 if any_start else gcd(self.cfg.span, PERIOD)
+        blind = pattern_row is None
+        self.margin = self.cfg.blind_margin if blind else self.cfg.margin
+        self.step = 1 if blind else gcd(self.cfg.span, PERIOD)
+        self.row = 0 if blind else pattern_row % self.step
         self.start: int | None = None       # slot of the first row kept, the next place to try
         self.llr = np.zeros((0, COLS), np.float32)
         self.last: tuple[int, int] | None = None    # slot and index of the last block found
@@ -168,7 +174,7 @@ class HissDecoder:
             return []
         numbers = [s.slot_idx for s in slots] + [s.slot_idx for s in voiced]
         if self.start is None:
-            self.start = -(-min(numbers) // self.step) * self.step
+            self.start = -(-(min(numbers) + self.row) // self.step) * self.step - self.row
         more = max(numbers) + 1 - self.start - len(self.llr)
         if more > 0:
             self.llr = np.concatenate([self.llr, np.zeros((more, COLS), np.float32)])
@@ -228,7 +234,7 @@ class HissDecoder:
         else:
             if margin < self.margin:
                 return []
-            index = slot // span                                    # a guess, if the receiver's count isn't the sender's
+            index = -(-slot // span)                                # right if the receiver joined in the first block
         self.last = slot, index
         out.append(DecodedBlock(index, slot, slot + span - 1, payload, True, int(round(255 * min(max(quality, 0.0), 1.0)))))
         return out
