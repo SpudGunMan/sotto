@@ -12,13 +12,13 @@
 extern "C" {
 #endif
 
-#define NASCOSTO_CONTRACT_VER 1u
+#define NASCOSTO_CONTRACT_VER 2u
 #define NASCOSTO_SR_HZ 16000u
 #define NASCOSTO_HOP_MS 10u
 #define NASCOSTO_HOP_SAMPLES 160u
 #define NASCOSTO_SLOT_MS 32u
 #define NASCOSTO_SLOT_SAMPLES 512u
-#define NASCOSTO_MAX_BITS 4u
+#define NASCOSTO_MAX_BITS 48u
 #define NASCOSTO_VOCAB 64u
 #define NASCOSTO_RK_BANDS 20u
 
@@ -32,14 +32,14 @@ typedef struct {
 typedef struct {
   uint32_t slot_idx;
   uint8_t voiced;
-  uint8_t n_bits;     /* 0, 2, or 4 */
+  uint8_t n_bits;     /* 0, 2, 4, or 48 */
   uint8_t bits[NASCOSTO_MAX_BITS];
 } nasc_wm_tx_t;
 
 typedef struct {
   uint32_t slot_idx;
   uint8_t voiced_prob_q8;
-  uint8_t n_bits;     /* 0, 2, or 4 */
+  uint8_t n_bits;     /* 0, 2, 4, or 48 */
   int8_t llr[NASCOSTO_MAX_BITS]; /* [-127, 127], 0 = erasure */
   uint16_t f0_q4;     /* Hz * 16 */
   int16_t df_q4;      /* SSB CFO Hz * 16 */

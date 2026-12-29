@@ -1,4 +1,4 @@
-"""C3: hides bits in the phase of a live voice's odd harmonics (layout: MODULATION.md).
+"""C3: hides bits in the phase of a live voice's harmonics (layouts: MODULATION.md).
 
 StreamingEmbedder takes audio in blocks of any size and gives it back marked, DELAY samples later.
 PitchPhaseEmbedder is the frozen PhaseEmbedder protocol on top of it: whole clips, same samples.
@@ -13,13 +13,13 @@ import numpy as np
 from nascosto.contracts import SAMPLE_RATE_HZ, WM_SLOT_SAMPLES_16K, WmSlotTx
 
 from . import dsp, pitch
-from .layout import carriers
+from .layout import BITS_V2, angles_v2, carriers
 
 SLOT = WM_SLOT_SAMPLES_16K
 AGREE = 0.03                       # the two pitch tracks agree within this (log)
 JUMP = 0.10                        # a pitch step between frames above this is not one voice
 GLIDE = 1.0                        # share of a slot the angle takes to move between two slots
-KMAX = 42                          # 2600 Hz at the lowest pitch, plus its upper reference
+KMAX = 42                          # 2700 Hz at the lowest pitch
 
 SlotSource = Callable[[int], "WmSlotTx | None"]
 
@@ -173,12 +173,16 @@ class StreamingEmbedder:
         j = self.j
         f = self.path.slot(j)
         s = self.source(j) if f else None
-        cs = carriers(f, s.n_bits) if s is not None and s.voiced and s.n_bits else []
-        self.marked.append(bool(cs))
+        cs, to = [], {}
+        if s is not None and s.voiced and s.n_bits == BITS_V2:
+            to = angles_v2(f, s.bits)
+        elif s is not None and s.voiced and s.n_bits:
+            cs = carriers(f, s.n_bits)
+        self.marked.append(bool(cs or to))
         old = self.angle
         new = 2 * np.pi * np.round(old / (2 * np.pi))        # back to the voice as spoken
         z = np.zeros((KMAX + 1, dsp.SLOTZ + 1), complex)
-        busy = set(np.flatnonzero(old - new)) | {k for k, _ in cs}
+        busy = set(np.flatnonzero(old - new)) | {k for k, _ in cs} | set(to)
         if busy:
             ks = np.array(sorted({k + d for k in busy for d in (-1, 0, 1)} & set(range(1, KMAX + 1))))
             i = j * dsp.SLOT8 - dsp.HALF - self.x8s
@@ -187,6 +191,9 @@ class StreamingEmbedder:
             r, _ = dsp.triplet(z[k - 1, :-1], z[k, :-1], z[k + 1, :-1])
             a = np.angle(r * (1 - 2 * s.bits[b])) / 2        # sets D to the bit's phase; so does
             new[k] = a + np.pi * np.round((old[k] - a) / np.pi)      # a + 180, so go the short way
+        for k, want in to.items():
+            a = want - np.angle(z[k, :-1] @ dsp.CORE)
+            new[k] = a + 2 * np.pi * np.round((old[k] - a) / (2 * np.pi))
 
         a0 = j * SLOT - SLOT // 2                            # output: slot middle to slot middle
         y = self.x[a0 - self.xs:a0 - self.xs + SLOT].copy()
