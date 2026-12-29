@@ -131,10 +131,12 @@ def run_link(args):
     right = [i for i in sent if i in got and got[i].payload == sent[i]]
     extra = [got[i].payload in sent.values() for i in got if i not in right]
     spans = [got[i].end_slot - got[i].start_slot + 1 for i in right]
-    return dict(esn0=esn0, sent=n_blocks, right=len(right), wrong=extra.count(False), misplaced=extra.count(True), slots=used, spans=spans)
+    return dict(esn0=esn0, sent=n_blocks, right=len(right), wrong=extra.count(False),
+                misplaced=extra.count(True), slots=used, spans=spans)
 
 
 def link(pool, cfg, bps, level, share=0.5, mismatch=0.05, lost=0.0, wild=False, blocks=1200, per=40, seed=1):
+    """wrong: accepted blocks that were never sent. misplaced: sent, but given another block's index."""
     jobs = [(cfg, bps, level, per, share, mismatch, lost, wild, [seed, i]) for i in range(-(-blocks // per))]
     r = pool.map(run_link, jobs, chunksize=1)
     tot = {k: sum(x[k] for x in r) for k in ("sent", "right", "wrong", "misplaced", "slots")}

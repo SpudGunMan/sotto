@@ -25,6 +25,7 @@ MOST_HEARD = 2.0        # voiced slots heard in a block, over those the sender h
 WORST_RATE = 0.72       # information bits over coded bits heard: with fewer, a block isn't worth trying
 LOCK_BLOCKS = 5         # blocks' worth of voiced slots a lock outlives without a block
 QUALITY_DROP = 0.15     # an expected block this much less clear than the last is a chance CRC pass
+PARTIAL = 0.1           # and one tried on part of its slots must beat noise by this times the missing rate
 CHUNK = 256             # rows searched at a time
 
 
@@ -40,7 +41,8 @@ class _Candidate:
     payload: bytes
     flip: bool          # every bit arrived upside down
     quality: float      # agreement between what was heard and the decoded block, 1 = all of it
-    margin: float       # and how far that is above noise decoded at the same rate
+    rate: float         # information bits over coded bits heard
+    margin: float       # how far quality is above that of noise decoded at the same rate
 
 
 def _pick(cfg, voiced, bps):
@@ -192,14 +194,16 @@ class StreamDecoder:
             soft = framing.gather(x.reshape(len(a), -1), cfg.n_info)
             info = conv.viterbi(soft)
             size = np.abs(soft).sum((1, 2)) + 1e-9
-            noise = framing.noise_quality(cfg.n_info / np.maximum((soft != 0).sum((1, 2)), 1))
+            rate = cfg.n_info / np.maximum((soft != 0).sum((1, 2)), 1)
+            noise = framing.noise_quality(rate)
             # C5's phase estimate can be 180 degrees out, which turns every bit over. All generators
             # have odd weight, so the block then decodes to its complement: one more CRC, no more search
             for flip in (False, True):
                 ok, seq, data = framing.unframe(info ^ np.uint8(flip), cfg)
                 hit = np.flatnonzero(ok)
                 q = (soft[hit] * (2.0 * conv.encode(info[hit]) - 1.0)).sum((1, 2)) / size[hit]
-                found += [_Candidate(int(a[h]), int(b[h]), int(seq[h]), data[h], flip, float(v), float(v - noise[h]))
+                found += [_Candidate(int(a[h]), int(b[h]), int(seq[h]), data[h], flip,
+                                     float(v), float(rate[h]), float(v - noise[h]))
                           for h, v in zip(hit, q)]
         return sorted(found, key=lambda c: (c.end, -c.margin))
 
@@ -217,7 +221,9 @@ class StreamDecoder:
             return []                               # overlaps the block just accepted
         if self.locked:
             k = self._blocks_between(self.last[0], c)
-            if k and c.margin >= 0 and c.quality >= self.last[0].quality - QUALITY_DROP:
+            clear = (c.margin >= PARTIAL * max(c.rate - self.cfg.rate, 0)
+                     and c.quality >= self.last[0].quality - QUALITY_DROP)
+            if k and clear:
                 return self._accept(c, self.last[1] + k)
             return []
         for p in reversed(self.pending):
