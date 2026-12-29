@@ -77,6 +77,11 @@ def test_gate_phone_errors():
 
 # ---------------------------------------------------------------------------- the packer
 
+def test_no_timing_would_meet_the_bitrate():
+    """The change README.md suggests to the gate."""
+    assert rate(timing="none") <= 50.0
+
+
 def test_measured_rates_hold():
     """What README.md reports, so that a change to the tables can't pass unnoticed."""
     assert rate() == pytest.approx(67.0, abs=1.0)

@@ -1,5 +1,5 @@
 {
-  "about": "What the eight manifest clips say. The manifest carries no labels, so the words were taken from two offline recognizers (Parakeet TDT 0.6B v2 and Whisper small.en, neither used by C1) and, where those two disagreed or the wording looked wrong, settled as the note says. Punctuation is ours. 'cutf' stands for the f of a next word that the clip breaks off in. 'say' gives CMUdict-style pronunciations for words that SottoTTS's letter rules get wrong; CMUdict's own unless marked by hand.",
+  "about": "What the eight manifest clips say. The manifest carries no labels, so the words were first taken from two offline recognizers (Parakeet TDT 0.6B v2 and Whisper small.en, neither used by C1), then checked against LibriSpeech's own text in nascosto/data/transcripts.json, which has seven of the eight and decides where they differ. Punctuation is ours. 'cutf' stands for the f of a next word that the clip breaks off in. 'say' gives CMUdict-style pronunciations for words that SottoTTS's letter rules get wrong; CMUdict's own unless marked by hand.",
   "say": {
     "christmases": "K R IH1 S M AH0 S IH0 Z",
     "lucy's": "L UW1 S IY0 Z",
@@ -24,8 +24,8 @@
       "note": "Recognizers agree on every word; Whisper also hears the cut f."
     },
     "libri_251_m": {
-      "text": "The civilian specialists in other fields, and the Space Force people who had been holding tape lines and making sketches and snapping cameras, were all flying to Lower Syrtis to find out how",
-      "note": "Recognizers write Cyrtus and Sirtis; Syrtis is the place on Mars."
+      "text": "The civilian specialists in other fields, and the Space Force people who had been holding tape lines and making sketches and snapping cameras, were all flying to Lower Syrtis to find out",
+      "note": "Both recognizers add how; LibriSpeech's text puts that word after the cut."
     },
     "libri_3081_f": {
       "text": "Their greeting was cordial, and the lines on the latter's face relaxed a little as he met the still, bright eye of the man upon whose instinct and judgment so much reliance",
@@ -44,8 +44,8 @@
       "note": "Whisper adds a guessed last word where the clip ends."
     },
     "libri_777_m": {
-      "text": "When he rose painfully, the thrusting forward of his skinny groping hand, deformed by gouty swellings, suggested the effort of a moribund murderer summoning all his remaining strength for a last stab.",
-      "note": "Both recognizers write morbid. Conrad's The Secret Agent, chapter 3, describes a dying murderer; moribund is the book's word."
+      "text": "When he rose painfully, the thrusting forward of a skinny groping hand, deformed by gouty swellings, suggested the effort of a moribund murderer summoning all his remaining strength for a last stab.",
+      "note": "Both recognizers write his skinny and morbid; LibriSpeech has a skinny and moribund."
     }
   }
 }
