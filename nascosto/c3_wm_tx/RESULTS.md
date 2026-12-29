@@ -119,6 +119,7 @@ finds the tuning, the pitch and the pulse phase by itself (`race/onair.py`, `SCH
 | | 0 dB | 3 dB | 6 dB |
 |---|---|---|---|
 | 20 Hz off tune | 17 | 24 | 33 bit/s |
+| 20 Hz off tune, pull request 226's pitch tracker | 17 | 27 | 38 bit/s |
 | 60 Hz off tune, the other way | 14 | 17 | 35 bit/s |
 | 20 Hz off tune, no treble lift | 11 | 19 | 28 bit/s |
 | 20 Hz off tune, mild fading (`watterson_good`) | 10 | 13 | 18 bit/s |
