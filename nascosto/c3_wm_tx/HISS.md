@@ -58,8 +58,19 @@ the static is. The known cells can give the start as well, but that isn't built.
 
 ## What C2 and C5 need
 
-The frozen contracts are unchanged: a slot of theirs holds 48 bits at most, and the hiss has 120 in every slot, voiced or not. Until a
-new contract version has room for them, `embed(..., hiss=bits)` and `StreamingEmbedder(source, hiss)` take them directly.
+Contract version 3 carries the hiss beside the slots there were, so one slot of the grid can have both:
+
+| | Sender | Receiver |
+|---|---|---|
+| Mode A, B or H | `WmSlotTx` | `WmSlotRx` |
+| The hiss | `HissSlotTx`: 120 bits | `HissSlotRx`: 120 LLRs, tuning, SNR |
+
+C3 takes them with `embed(..., hiss=slots)`. C2's side is `HissTransport`, C5's `HissDemodulator`. LLRs are in 1/64 nat,
+finer than the 1/16 of `WmSlotRx`, because most hiss bits are worth only a few hundredths of a nat.
+
+For C5: `hiss_reader.slots(*read(...), ...)` makes `HissSlotRx` for whole clips, and `python -m nascosto.c3_wm_tx.hiss_reader` prints
+the bits left, the figures to match. What it is told and C5 has to find: where the slots start, which of the 64 rows of
+the pattern comes first, and how loud the static is.
 
 For C2: at 0 dB each bit sent is worth about 1/80 of a bit on these clips, so a code has to spread each bit over a hundred or more, by a low rate,
 repetition or both. The hiss is uneven, strong in loud speech and nearly gone in quiet speech, so spread over as many seconds as the delay

@@ -18,7 +18,8 @@ if _SOTTO_ROOT not in sys.path:
     sys.path.insert(0, _SOTTO_ROOT)
 from tts.stts_ref import SYMBOLS as PHONEME_SYMBOLS  # noqa: E402
 
-CONTRACT_VERSION = 2  # 2: a slot may also hold 48 bits (MODULATION.md layout version 2)
+CONTRACT_VERSION = 3  # 2: a slot may also hold 48 bits (MODULATION.md layout version 2)
+                      # 3: the hiss, beside those slots (c3_wm_tx/HISS.md): HissSlotTx, HissSlotRx
 SAMPLE_RATE_HZ = 16000
 FRAME_HOP_MS = 10
 FRAME_SAMPLES_16K = SAMPLE_RATE_HZ * FRAME_HOP_MS // 1000  # 160
@@ -26,6 +27,8 @@ WM_SLOT_MS = 32
 WM_SLOT_SAMPLES_16K = SAMPLE_RATE_HZ * WM_SLOT_MS // 1000  # 512
 WM_MAX_BITS = 48
 WM_SLOT_BITS = (0, 2, 4, 48)  # nothing, Mode B, Mode A, Mode H
+HISS_SLOT_BITS = 120      # in every slot, voiced or not
+HISS_LLR_PER_NAT = 64     # HissSlotRx.llr units: most hiss bits are worth a small part of a nat
 N_RK_BANDS = 20
 
 assert len(PHONEME_SYMBOLS) == 64, f"Expected 64 SottoTTS symbols, got {len(PHONEME_SYMBOLS)}"
@@ -94,6 +97,38 @@ class WmSlotRx:
             raise ValueError(f"llr length mismatch: n_bits={self.n_bits}, len={len(self.llr)}")
         if any(not (-127 <= x <= 127) for x in self.llr):
             raise ValueError(f"llr out of int8 range: {self.llr}")
+
+
+@dataclass(frozen=True)
+class HissSlotTx:
+    """The hiss of one 32 ms slot, fed into C3 beside that slot's WmSlotTx, if it has one. A slot
+    without a HissSlotTx has no hiss."""
+    slot_idx: int                  # same numbering as WmSlotTx
+    bits: tuple[int, ...]          # length == HISS_SLOT_BITS, each 0 or 1
+
+    def validate(self) -> None:
+        if self.slot_idx < 0:
+            raise ValueError(f"slot_idx < 0: {self.slot_idx}")
+        if len(self.bits) != HISS_SLOT_BITS or any(b not in (0, 1) for b in self.bits):
+            raise ValueError(f"a hiss slot holds {HISS_SLOT_BITS} bits, each 0 or 1")
+
+
+@dataclass(frozen=True)
+class HissSlotRx:
+    """The hiss of one 32 ms slot as C5 heard it, for C2. A slot it could not read is left out."""
+    slot_idx: int
+    llr: tuple[int, ...]           # length == HISS_SLOT_BITS, int8 in [-127, 127], 1/HISS_LLR_PER_NAT nat;
+                                   # >0 favors bit 1, 0 = erasure
+    df_hz: float
+    snr_db: float                  # voice and hiss over static in this slot, 300-2700 Hz
+
+    def validate(self) -> None:
+        if self.slot_idx < 0:
+            raise ValueError(f"slot_idx < 0: {self.slot_idx}")
+        if len(self.llr) != HISS_SLOT_BITS:
+            raise ValueError(f"llr length mismatch: {len(self.llr)}, not {HISS_SLOT_BITS}")
+        if any(not (-127 <= x <= 127) for x in self.llr):
+            raise ValueError("llr out of int8 range")
 
 
 @dataclass(frozen=True)

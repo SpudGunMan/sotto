@@ -10,10 +10,10 @@ from typing import Callable, Sequence
 
 import numpy as np
 
-from nascosto.contracts import SAMPLE_RATE_HZ, WM_SLOT_SAMPLES_16K, WmSlotTx
+from nascosto.contracts import SAMPLE_RATE_HZ, WM_SLOT_SAMPLES_16K, HissSlotTx, WmSlotTx
 
 from . import dsp, pitch
-from .hiss import BITS as HISS_BITS, Hiss
+from .hiss import Hiss
 from .layout import BITS_V2, angles_v2, carriers
 
 SLOT = WM_SLOT_SAMPLES_16K
@@ -23,7 +23,7 @@ GLIDE = 1.0                        # share of a slot the angle takes to move bet
 KMAX = 42                          # 2700 Hz at the lowest pitch
 
 SlotSource = Callable[[int], "WmSlotTx | None"]
-HissSource = Callable[[int], "np.ndarray | None"]
+HissSource = Callable[[int], "HissSlotTx | None"]
 
 
 class PitchPath:
@@ -114,7 +114,7 @@ class StreamingEmbedder:
     source(slot_idx) is asked, in order, for the bits of each slot that can be marked. It may
     return None, or a slot with voiced False or n_bits 0, to leave that slot alone.
 
-    hiss(slot_idx), if given, is asked for the 120 bits of every slot's hiss (hiss.py, HISS.md), voiced
+    hiss(slot_idx), if given, is asked for every slot's hiss (hiss.py, HISS.md), voiced
     or not, or None for a slot without. It goes on top of whatever the slot's own bits do to the voice."""
 
     #: most samples push() can be behind (16 kHz)
@@ -243,20 +243,19 @@ class PitchPhaseEmbedder:
     """The PhaseEmbedder contract: pcm in, marked pcm of the same length out."""
 
     def embed(self, pcm: np.ndarray, slots: Sequence[WmSlotTx],
-              sr: int = SAMPLE_RATE_HZ, hiss: np.ndarray | None = None) -> np.ndarray:
+              sr: int = SAMPLE_RATE_HZ, hiss: Sequence[HissSlotTx] = ()) -> np.ndarray:
         """Mark pcm with the bits of slots (any order, matched by slot_idx). marked() then says
         which slots carry them: a slot that isn't safely voiced is left as spoken.
 
-        hiss, if given, holds the hiss's bits, [slots from the first, 120]; slots past its end get none."""
+        hiss goes on top, in the slots it names (any order), voiced or not."""
         _check(sr)
         by_idx = {}
         for s in slots:
             s.validate()
             by_idx[s.slot_idx] = s
-        if hiss is not None and np.shape(hiss)[1:] != (HISS_BITS,):
-            raise ValueError(f"hiss bits must be [slots, {HISS_BITS}], got {np.shape(hiss)}")
-        st = StreamingEmbedder(by_idx.get, None if hiss is None else
-                               lambda j: hiss[j] if j < len(hiss) else None)
+        for h in hiss:
+            h.validate()
+        st = StreamingEmbedder(by_idx.get, {h.slot_idx: h for h in hiss}.get if hiss else None)
         y = np.concatenate([st.push(pcm), st.flush()])
         self._marked = st.marked[:len(pcm) // SLOT]
         return y.astype(np.float32)
