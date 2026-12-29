@@ -15,6 +15,8 @@ from .schemas import (
     ChannelConfig,
     DecodedBlock,
     EvalMetrics,
+    HissSlotRx,
+    HissSlotTx,
     PhonemeEvent,
     WmSlotRx,
     WmSlotTx,
@@ -57,6 +59,19 @@ class FecTransport(Protocol):
 
 
 @runtime_checkable
+class HissTransport(Protocol):
+    """C2: the same job over the hiss, whose slots are all there and all weak."""
+
+    def encode_hiss(self, payload: bytes, n_slots: int) -> list[HissSlotTx]:
+        """Pack payload into framed, FEC-coded hiss slots 0 to n_slots - 1."""
+        ...
+
+    def decode_hiss(self, slots: Sequence[HissSlotRx]) -> list[DecodedBlock]:
+        """Decode hiss slots, missing ones being erasures, into CRC-checked blocks."""
+        ...
+
+
+@runtime_checkable
 class PhaseEmbedder(Protocol):
     """C3: Pitch-synchronous odd-harmonic (500-2600 Hz) second-difference phase embedder."""
 
@@ -65,8 +80,10 @@ class PhaseEmbedder(Protocol):
         pcm: np.ndarray,
         slots: Sequence[WmSlotTx],
         sr: int = 16000,
+        hiss: Sequence[HissSlotTx] = (),
     ) -> np.ndarray:
-        """Return marked mono float32 PCM of equal length and matched RMS/PAPR."""
+        """Return marked mono float32 PCM of equal length and matched RMS/PAPR, with hiss on top
+        in the slots that hiss names."""
         ...
 
 
@@ -95,6 +112,15 @@ class PhaseDemodulator(Protocol):
         bits_per_slot: int = 4,
     ) -> tuple[list[WmSlotRx], list[AnalogCue]]:
         """Extract soft LLRs per 32 ms slot and 10 ms AnalogCue frames blindly from noisy SSB."""
+        ...
+
+
+@runtime_checkable
+class HissDemodulator(Protocol):
+    """C5: reads the hiss. It needs no pitch; its known cells also give the tuning."""
+
+    def demodulate_hiss(self, pcm_rx: np.ndarray, sr: int = 16000) -> list[HissSlotRx]:
+        """Extract soft LLRs per 32 ms slot blindly from noisy SSB."""
         ...
 
 

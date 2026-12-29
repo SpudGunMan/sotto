@@ -11,7 +11,7 @@ from typing import Callable
 
 import numpy as np
 
-from nascosto.contracts import SAMPLE_RATE_HZ as SR, WM_SLOT_SAMPLES_16K as SLOT
+from nascosto.contracts import HISS_SLOT_BITS as BITS, HissSlotTx, SAMPLE_RATE_HZ as SR, WM_SLOT_SAMPLES_16K as SLOT
 
 # ---- the layout: what a receiver may rely on ----
 
@@ -22,7 +22,7 @@ RAMP = 256
 SYMBOL = SLOT + RAMP                         # samples a symbol lasts, ramps included; the next overlaps it
 START = 316 * np.arange(N_TONES) % SLOT      # tone i starts its symbols this long after the slot does
 PERIOD = 64                                  # slots before the known pattern repeats (2.048 s)
-BITS = 2 * (N_TONES - N_TONES // 5)          # data bits per slot: 120
+assert BITS == 2 * (N_TONES - N_TONES // 5)
 
 _r = np.sin(np.pi / 2 * (np.arange(RAMP) + 0.5) / RAMP)
 WINDOW = np.concatenate([_r, np.ones(SLOT - RAMP), _r[::-1]])
@@ -153,11 +153,11 @@ class Loudness:
 class Hiss:
     """push(voice) as it arrives, then add(marked) to the output samples, in order and at least LEAD behind.
 
-    source(slot) gives the slot's BITS bits, or None for a slot to leave without hiss."""
+    source(slot) gives the slot's HissSlotTx, or None for a slot to leave without hiss."""
 
     LEAD = Loudness.LEAD
 
-    def __init__(self, source: Callable[[int], "np.ndarray | None"]) -> None:
+    def __init__(self, source: Callable[[int], "HissSlotTx | None"]) -> None:
         self.source = source
         self.loud = Loudness()
         self.gains = np.zeros((2, 0))             # speech and pause gain per ms, from ms self.g0
@@ -178,9 +178,9 @@ class Hiss:
         need = base + SLOT + SYMBOL
         if need > self.sum.shape[1]:
             self.sum = np.concatenate([self.sum, np.zeros((2, need - self.sum.shape[1]))], 1)
-        bits = self.source(self.j)
-        if bits is not None:
-            w = np.real(symbols(self.j, bits)[:, None] * self.tone) * np.sqrt(2 / N_TONES)
+        s = self.source(self.j)
+        if s is not None:
+            w = np.real(symbols(self.j, s.bits)[:, None] * self.tone) * np.sqrt(2 / N_TONES)
             for r, g in enumerate((UNDER_SPEECH, np.ones(N_TONES))):
                 np.add.at(self.sum[r], base + self.at, w * g[:, None])
         self.j += 1

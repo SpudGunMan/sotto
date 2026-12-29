@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from nascosto.contracts import HISS_LLR_PER_NAT, HissSlotRx, HissSlotTx
+
 from . import hiss
 from .hiss import KNOWN, N_TONES, PERIOD, SLOT, SR, START, SYMBOL, TONES, TURNS, WINDOW
 
@@ -60,7 +62,7 @@ def bend(tau: float, delay: float) -> np.ndarray:
 
 
 def read(pcm: np.ndarray, sigma: float, first: int = 0, fading: bool = False) -> tuple[np.ndarray, float]:
-    """(soft values [slot, 120], tuning error in Hz). Positive favours 1. pcm starts with slot number `first`.
+    """(log-likelihood ratios in nats [slot, 120], tuning error in Hz). Positive favours 1. pcm starts with slot number `first`.
     sigma is the static's rms over the whole 8 kHz, as white noise. fading: let the phase differ along the band."""
     y = np.asarray(pcm, float)
     n = len(y) // SLOT - 1
@@ -89,6 +91,7 @@ def read(pcm: np.ndarray, sigma: float, first: int = 0, fading: bool = False) ->
         best = max(best, (float(q[k]), float(d + fr[near][k[0]])))
     df = best[1]
     c, x = look(df)
+    raw = np.abs(cells(a, df, n)) ** 2
 
     # the filters: one delay and one bend for the clip; then the carrier phase as it moves
     win = 41 if fading else 61
@@ -103,8 +106,27 @@ def read(pcm: np.ndarray, sigma: float, first: int = 0, fading: bool = False) ->
     else:
         u = np.convolve(x.sum(1), k, "same")[:, None]
     c = c * h * np.conj(u / (np.abs(u) + 1e-20))
+    # to nats, as if the expected loudness were right; then by how far the known cells bear that out
+    amp = g * ENERGY * np.sqrt(2 / N_TONES)
+    noise = s2 + raw ** 2 / (raw + 3 * s2)
+    trust = np.sum(c.real[known]) / (np.sum((amp * g / noise)[known]) + 1e-20)
+    c = c * 2 ** 1.5 * ENERGY * np.sqrt(2 / N_TONES) * np.clip(trust, 0.02, 1.5)
     c = c[~known].reshape(n, -1)
     return np.stack([c.real, c.imag], -1).reshape(n, hiss.BITS), df
+
+
+def slots(llr: np.ndarray, df: float, pcm: np.ndarray, sigma: float, first: int = 0) -> list[HissSlotRx]:
+    """What read() gave, as the contract has it."""
+    q = np.clip(np.round(llr * HISS_LLR_PER_NAT), -127, 127).astype(int)
+    p = np.convolve(np.asarray(pcm, float), hiss.Loudness.BAND, "same")[:len(q) * SLOT].reshape(-1, SLOT)
+    static = 0.3 * sigma ** 2 + 1e-20
+    snr = 10 * np.log10(np.maximum(np.mean(p ** 2, 1) / static - 1, 1e-3))
+    return [HissSlotRx(first + j, tuple(v), float(df), float(s)) for j, (v, s) in enumerate(zip(q.tolist(), snr))]
+
+
+def random_slots(n: int, seed: int = 1) -> list[HissSlotTx]:
+    b = np.random.default_rng(seed).integers(0, 2, (n, hiss.BITS))
+    return [HissSlotTx(j, tuple(v)) for j, v in enumerate(b.tolist())]
 
 
 def information(s: np.ndarray, d: np.ndarray, bins: int = 64) -> float:
@@ -114,6 +136,11 @@ def information(s: np.ndarray, d: np.ndarray, bins: int = 64) -> float:
         p = np.clip(np.mean((s[q] > 0) != (d[q] > 0)), 1e-4, 1 - 1e-4)
         total += len(q) * (1 + p * np.log2(p) + (1 - p) * np.log2(1 - p)) - 1 / (2 * np.log(2))
     return max(total, 0.0)
+
+
+def at_its_word(q: np.ndarray, d: np.ndarray) -> float:
+    """The same for a code that believes the contract's LLRs. Close to information() when they are honest."""
+    return float(np.sum(1 - np.logaddexp(0, -q / HISS_LLR_PER_NAT * (2 * d - 1)) / np.log(2)))
 
 
 SNRS = (-6, -3, 0, 3)
@@ -130,15 +157,17 @@ def _job(a: tuple) -> tuple[dict, float]:
     path, i, cfo, fading = a
     x = TrebleLift().push(load(path))
     n = len(x) // SLOT
-    bits = np.random.default_rng(1).integers(0, 2, (n, hiss.BITS))
-    y = PitchPhaseEmbedder().embed(x, bits_for(n, BITS_V2, 1), hiss=bits)
+    tx = random_slots(n)
+    bits = np.array([s.bits for s in tx])
+    y = PitchPhaseEmbedder().embed(x, bits_for(n, BITS_V2, 1), hiss=tx)
     out = {}
     for snr in SNRS:
         ch = HfSsbChannel()
         r = ch.apply(y, ChannelConfig(snr_db=float(snr), cfo_hz=cfo, filter_preset="ssb_crystal8",
                                       fading_profile=fading, seed=7 + i))
-        soft, df = read(r, np.sqrt(ch.last_info["noise_band_power"] * 8000 / 2400), fading=fading != "none")
-        out[snr] = soft.ravel(), bits[:len(soft)].ravel(), abs(df - cfo)
+        sigma = np.sqrt(ch.last_info["noise_band_power"] * 8000 / 2400)
+        rx = slots(*read(r, sigma, fading=fading != "none"), r, sigma)
+        out[snr] = np.array([s.llr for s in rx]).ravel(), bits[:len(rx)].ravel(), abs(rx[0].df_hz - cfo)
     return out, len(x) / SR
 
 
@@ -156,10 +185,11 @@ def main() -> None:
         r = list(pool.map(_job, [(p, i, cfo, fading) for i, p in enumerate(paths)]))
     sec = sum(t for _, t in r)
     print(f"The hiss on top of Mode H, {cfo:g} Hz off tune, crystal filters, fading {fading}\n")
-    print("| SNR in 2.4 kHz | Most a perfect code could carry | Worst tuning miss |\n|---|---|---|")
+    print("| SNR in 2.4 kHz | Most a perfect code could carry | Taking the LLRs at their word | Worst tuning miss |\n|---|---|---|---|")
     for snr in SNRS:
         s, d = (np.concatenate([q[snr][k] for q, _ in r]) for k in (0, 1))
-        print(f"| {snr} dB | {information(s, d) / sec:.0f} bit/s | {max(q[snr][2] for q, _ in r):.1f} Hz |")
+        print(f"| {snr} dB | {information(s, d) / sec:.0f} bit/s | "
+              f"{at_its_word(s, d) / sec:.0f} bit/s | {max(q[snr][2] for q, _ in r):.1f} Hz |")
 
 
 if __name__ == "__main__":

@@ -87,6 +87,8 @@ All 7 components communicate **strictly** through the frozen schemas in
 - `WmSlotTx(slot_idx, voiced, n_bits, bits[n_bits])` and
   `WmSlotRx(slot_idx, voiced_prob_q8, n_bits, llr[n_bits], f0_hz, df_hz, snr_db)` (`llr == 0`: erasure),
   with `n_bits` 0, 2 (Mode B), 4 (Mode A) or, since contract version 2, 48 (Mode H).
+- Since contract version 3, `HissSlotTx(slot_idx, bits[120])` and `HissSlotRx(slot_idx, llr[120], df_hz, snr_db)`: the
+  hiss, beside a slot's `WmSlotTx` and `WmSlotRx` and not in place of them.
 - `AnalogCue(frame_idx, f0_hz, df_hz, voiced_prob, energy_db, snr_db, rk_db[20], rk_snr_db[20])`.
 - `ChannelConfig(snr_db, cfo_hz, filter_preset, fading_profile, agc_clip_db, seed)`.
 
@@ -236,8 +238,8 @@ The masking idea above was tried in several forms and chosen by ear. Noise kept 
 survives an SSB channel but carries little below 0 dB, and gave a low voice a second, shifted pitch. What Jeff chose is a hiss that
 stays soft in pauses, drops under quiet speech and rises with loud speech. With Mode H it could carry about 18 / 36 / 60 / 87 bit/s
 at -6 / -3 / 0 / 3 dB, against 3 / 9 / 19 / 27 for Mode H alone. It is audible on a strong signal.
-[`HISS.md`](c3_wm_tx/HISS.md) is the definition, [`RESULTS.md`](c3_wm_tx/RESULTS.md) has the numbers. C2, C5 and the contracts don't
-know it yet.
+[`HISS.md`](c3_wm_tx/HISS.md) is the definition, [`RESULTS.md`](c3_wm_tx/RESULTS.md) has the numbers. The contracts have room for it since
+version 3. C2 and C5 don't use it yet.
 
 
 

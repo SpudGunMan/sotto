@@ -12,13 +12,15 @@
 extern "C" {
 #endif
 
-#define NASCOSTO_CONTRACT_VER 2u
+#define NASCOSTO_CONTRACT_VER 3u
 #define NASCOSTO_SR_HZ 16000u
 #define NASCOSTO_HOP_MS 10u
 #define NASCOSTO_HOP_SAMPLES 160u
 #define NASCOSTO_SLOT_MS 32u
 #define NASCOSTO_SLOT_SAMPLES 512u
 #define NASCOSTO_MAX_BITS 48u
+#define NASCOSTO_HISS_BITS 120u
+#define NASCOSTO_HISS_LLR_PER_NAT 64u
 #define NASCOSTO_VOCAB 64u
 #define NASCOSTO_RK_BANDS 20u
 
@@ -45,6 +47,19 @@ typedef struct {
   int16_t df_q4;      /* SSB CFO Hz * 16 */
   int16_t snr_q8;     /* dB * 256 */
 } nasc_wm_rx_t;
+
+/* The hiss (c3_wm_tx/HISS.md): beside a slot's nasc_wm_tx_t, in voiced slots and others alike. */
+typedef struct {
+  uint32_t slot_idx;
+  uint8_t bits[NASCOSTO_HISS_BITS];
+} nasc_hiss_tx_t;
+
+typedef struct {
+  uint32_t slot_idx;
+  int8_t llr[NASCOSTO_HISS_BITS]; /* [-127, 127], 1/64 nat, >0 favors 1, 0 = erasure */
+  int16_t df_q4;      /* SSB CFO Hz * 16 */
+  int16_t snr_q8;     /* dB * 256 */
+} nasc_hiss_rx_t;
 
 typedef struct {
   uint32_t frame_idx;

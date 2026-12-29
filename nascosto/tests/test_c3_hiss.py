@@ -7,10 +7,10 @@ import numpy as np
 import pytest
 
 from nascosto.c3_wm_tx import PitchPhaseEmbedder, StreamingEmbedder, hiss, measure
-from nascosto.c3_wm_tx.hiss_reader import read
+from nascosto.c3_wm_tx.hiss_reader import random_slots, read, slots as rx_slots
 from nascosto.c3_wm_tx.layout import BITS_V2
 from nascosto.c4_channel import HfSsbChannel
-from nascosto.contracts import ChannelConfig
+from nascosto.contracts import ChannelConfig, HissSlotTx
 
 SLOT = 512
 BAND = hiss.Loudness.BAND
@@ -29,11 +29,11 @@ def speechlike(seconds: float = 8.0, f0: float = 120.0) -> np.ndarray:
     return 0.05 * x * np.convolve(loud, k / k.sum(), "same")
 
 
-def random_bits(x: np.ndarray, seed: int = 1) -> np.ndarray:
-    return np.random.default_rng(seed).integers(0, 2, (len(x) // SLOT, hiss.BITS))
+def random_bits(x: np.ndarray, seed: int = 1) -> list[HissSlotTx]:
+    return random_slots(len(x) // SLOT, seed)
 
 
-def alone(x: np.ndarray, bits: np.ndarray) -> np.ndarray:
+def alone(x: np.ndarray, bits: list[HissSlotTx]) -> np.ndarray:
     """What the hiss adds, with no other marks."""
     return PitchPhaseEmbedder().embed(x, [], hiss=bits).astype(float) - x
 
@@ -74,9 +74,18 @@ def test_off_means_untouched():
     x = speechlike(3.0)
     slots = measure.bits_for(len(x) // SLOT, BITS_V2, 1)
     a = PitchPhaseEmbedder().embed(x, slots)
-    assert np.array_equal(a, PitchPhaseEmbedder().embed(x, slots, hiss=np.zeros((0, 120), int)))
+    assert np.array_equal(a, PitchPhaseEmbedder().embed(x, slots, hiss=[]))
     with pytest.raises(ValueError):
-        PitchPhaseEmbedder().embed(x, slots, hiss=np.zeros((5, 48), int))
+        PitchPhaseEmbedder().embed(x, slots, hiss=[HissSlotTx(0, (1,) * 48)])
+
+
+def test_only_the_slots_named_get_hiss():
+    """Any order, voiced or not; the rest stay clean but for the ramps of their neighbours' symbols."""
+    x = speechlike(4.0)
+    b = random_bits(x)
+    w = alone(x, [b[61], b[60]])
+    assert np.abs(w[:60 * SLOT]).max() < 1e-6 and np.abs(w[62 * SLOT + SLOT + hiss.RAMP:]).max() < 1e-6
+    assert rms(w[60 * SLOT:62 * SLOT]) > 0
 
 
 def test_it_follows_the_voice():
@@ -117,7 +126,7 @@ def test_streams_in_any_blocks_within_the_same_delay():
     n = len(x) // SLOT
     bits, slots = random_bits(x), {s.slot_idx: s for s in measure.bits_for(n, BITS_V2, 1)}
     whole = PitchPhaseEmbedder().embed(x, list(slots.values()), hiss=bits)
-    e = StreamingEmbedder(slots.get, lambda j: bits[j] if j < n else None)
+    e = StreamingEmbedder(slots.get, {h.slot_idx: h for h in bits}.get)
     out, rng, i = [], np.random.default_rng(0), 0
     while i < len(x):
         k = int(rng.integers(1, 1500))
@@ -137,10 +146,14 @@ def test_reads_back_off_tune_through_crystal_filters(cfo):
     n = len(x) // SLOT
     word = np.random.default_rng(5).integers(0, 2, 60)               # 60 bits, each on ~750 cells
     where = np.random.default_rng(6).integers(0, 60, (n, 120))
-    y = PitchPhaseEmbedder().embed(x, measure.bits_for(n, BITS_V2, 1), hiss=word[where])
+    y = PitchPhaseEmbedder().embed(x, measure.bits_for(n, BITS_V2, 1), hiss=[HissSlotTx(j, tuple(v)) for j, v in enumerate(word[where].tolist())])
     ch = HfSsbChannel()
     r = ch.apply(y, ChannelConfig(snr_db=0.0, cfo_hz=cfo, filter_preset="ssb_crystal8", seed=4))
-    soft, df = read(r, np.sqrt(ch.last_info["noise_band_power"] * 8000 / 2400))
-    assert abs(df - cfo) < 0.3
+    sigma = np.sqrt(ch.last_info["noise_band_power"] * 8000 / 2400)
+    rx = rx_slots(*read(r, sigma), r, sigma)
+    for s in rx:
+        s.validate()
+    assert abs(rx[0].df_hz - cfo) < 0.3
+    soft = np.array([s.llr for s in rx])
     got = np.bincount(where[:len(soft)].ravel(), soft.ravel(), 60)
     assert np.array_equal(got > 0, word > 0)
