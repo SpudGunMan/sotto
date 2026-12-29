@@ -1,6 +1,7 @@
 # C5: blind (f0, df) tracker, phase demodulator, soft bits and analog cues
 
-`WmReceiver` implements `nascosto.contracts.PhaseDemodulator`:
+`WmReceiver` implements `nascosto.contracts.PhaseDemodulator` and, since contract version 3,
+`HissDemodulator`:
 
 ```python
 from nascosto.c5_wm_rx import WmReceiver
@@ -8,6 +9,8 @@ from nascosto.c5_wm_rx import WmReceiver
 rx = WmReceiver()
 slots, cues = rx.demodulate(pcm16k, 16000, bits_per_slot=48)  # Mode H; 4 or 2 for Mode A or B
 rx.last["df"], rx.last["info"]                                 # what it estimated
+hiss = rx.demodulate_hiss(pcm16k)                              # the hiss: list of HissSlotRx
+rx.last_hiss                                                   # slot start, pattern row, tuning, static
 ```
 
 It reads both layouts of [`c3_wm_tx/MODULATION.md`](../c3_wm_tx/MODULATION.md), and
@@ -196,6 +199,82 @@ through C4's crystal filter. Of the slots C5 reads as voiced, a fifth to a quart
 LLRs look like those of marked slots, so C2 should be given C3's `voiced_mask` to know which
 slots were marked. Runtime about 10 s of CPU
 per 12 s clip.
+
+## The hiss (contract version 3)
+
+`hissrx.py`, after C3's [`HISS.md`](../c3_wm_tx/HISS.md) (version 1) and its reference reader
+`c3_wm_tx/hiss_reader.py`. That reader is told where slot 0 starts and how loud the static is;
+this one finds both, and which of the pattern's 64 rows comes first, from the audio alone.
+
+1. **The static's level.** The 5th percentile of the slots' 300-2700 Hz level, over 0.8 (where it
+   sits against the static alone on C4's channel, -6 to 12 dB). Pauses hold the static and a
+   hiss 16 dB under the voice, so the quietest slots are nearly static.
+2. **Cells.** Every symbol correlated with its tone's window (as C3), each cell weighed as C3
+   weighs it: by how loud the hiss probably is there (C3's `expected_gain`, the sender's loudness
+   rule applied to the level that came in) over the static plus whatever voice is in the cell.
+   Without that weighting the known cells hardly stand out from the voice.
+3. **Slot start, pattern row and tuning.** Over the first 6 s, for tuning errors 7 Hz apart
+   within +-100 Hz and slot starts 64 samples apart, the known cells are read as each of the 64
+   rows, turns undone, added across the band through 68 filter shapes (a start up to 32 samples
+   out is a delay, so the shapes cover that as well as C4's crystal bend) and in step over 2 s
+   windows, with an FFT over slots for the tuning left over. The strongest 12 are checked over the
+   whole clip. A tone's known cells come every 5 slots, so a tuning 6.25 Hz out with the slots
+   2/5 of a slot out lines them up nearly as well; those neighbours are checked too (at -6 dB they
+   won twice in 32 runs before they were).
+4. **Fine start and tuning.** 8-sample steps around the winner, the tuning from a long FFT.
+5. **Filters, carrier phase, soft bits.** As C3's reader: one delay and one bend for the clip,
+   the carrier phase smoothed over 61 slots, cells scaled to nats by how far the known cells bear
+   the expected loudness out, then times 1.4 (`HissParams.gain`), which is what a code that takes
+   the LLRs at their word does best with on the corpus.
+
+`bench.evaluate_hiss()` sends Mode H and the hiss with C3's sender (random hiss bits), C4's
+crystal filters at both ends, and reads the hiss blind from the channel output cut 0 to 4,662
+samples in (a different cut per clip), so the grid and the pattern row are not where the audio starts. "Perfect
+code" is C3's `information()` (binned, as its `RESULTS.md`), "at its word" C3's `at_its_word()`:
+what a code gets that believes the int8 LLRs. Bit/s over the whole clip, pauses included.
+
+| Clip | perfect code, -6 / -3 / 0 / 3 dB | at its word, 0 / 3 dB | slots found |
+|---|---|---|---|
+| female_libri198 | 19 / 33 / 51 / 75 | 51 / 74 | 4 of 4 |
+| libri_2428_m | 17\* / 30 / 50 / 75 | 49 / 72 | 4 of 4\* |
+| libri_251_m | 18 / 34 / 55 / 79 | 53 / 77 | 4 of 4 |
+| libri_3081_f | 17 / 29 / 46 / 66 | 44 / 63 | 4 of 4 |
+| libri_3536_f | 14\* / 30 / 47 / 71 | 45 / 65 | 4 of 4\* |
+| libri_6313_f | 10 / 16 / 25 / 33 | 21 / 29 | 4 of 4 |
+| libri_652_m | 14 / 25 / 41 / 60 | 40 / 58 | 4 of 4 |
+| libri_777_m | 17 / 33 / 55 / 88 | 53 / 83 | 4 of 4 |
+| **All, 20 Hz off tune** | **16\* / 29 / 46 / 69** | **45 / 65** | 32 of 32\* |
+| C3's reader, told the start and the static (`RESULTS.md`) | 16 / 28 / 47 / 69 | | |
+| All, -80 Hz off tune | - / - / 47 / 66 | 45 / 64 | 16 of 16 |
+| All, mild fading (`watterson_good`), 20 Hz off tune | - / - / - / 33, and 51 at 6 dB | 30 at 3 dB, 48 at 6 dB | 15 of 16 |
+
+\* Those two runs at -6 dB lost the slots (1 and 0 bit/s) until the 6.25 Hz neighbours were
+checked (step 3); run again with that check they found them and read 17 and 14 bit/s. The rest
+of the table is from the run before it.
+
+C3's reader does better in fading (46 bit/s at 3 dB, against 33 here) because it lets the carrier
+phase differ along the band (`fading=True`); C5 doesn't do that yet. In the one fading run where C5
+lost the slots (libri_2428_m, 3 dB) the known cells it settled on bore out a sixth of the expected
+loudness (`trust` 0.17, against 0.4 to 0.85 when it finds them), so a low `trust` is a hint.
+
+Mode H read beside the hiss: libri_3081_f at 0 / 3 dB, 37 Hz off tune, 27 / 37 bit/s
+(`test_mode_h_beside_the_hiss`). C3 measured Mode H dropping from 19 / 27 to 13 / 18 bit/s under
+the hiss over eight clips, with the timing handed to it.
+
+**For C2.** One `HissSlotRx` for every slot of the received audio, `slot_idx` 0, 1, 2 ... from
+the first slot the reader found (it starts within half a slot of the first sample, as Mode H's
+slots do, so the two numberings name the same 32 ms when both find the same grid). LLRs are int8
+in 1/64 nat, positive favours 1, 0 for bits weaker than 1/128 nat (about 30% of them). The
+sender's slot number modulo 64 is not in the contract but C5 knows it:
+`(rx.last_hiss["pattern_row"] + slot_idx) % 64`. If C2 frames on 64-slot boundaries, that is free
+frame sync. `df_hz` is the hiss's own tuning estimate (within 0.1 Hz on every run above, steady channel);
+`snr_db` is voice and hiss over static in the slot, 300-2700 Hz, as C3's `hiss_reader.slots()`.
+
+**Limits.** Unmarked audio still gets LLRs: small ones (0.04 nat on average) that cost a code
+that believes them about 0.15% of the bits. The reader has no hiss-present flag yet. Fading
+isn't followed tone by tone, as C3's `fading=True` does. Runtime about 15 s of CPU per 12 s clip,
+nearly all in the slot search; a tuning estimate passed as `df_hint` (Mode H's `rx.last["df"]`,
+say) cuts it to about a quarter.
 
 ## Limits and notes for the other components (layout version 1)
 
