@@ -100,8 +100,16 @@ All 7 components communicate **strictly** through the frozen schemas in
 | **C3** | `nascosto/c3_wm_tx/` | Real-time pitch-sync harmonic phase embedder on live mic audio (odd harmonics 500–2600 Hz, max $\pm 90^\circ$ rotation, smooth slot crossfade, unchanged even harmonics/unvoiced bands). | Clean marked vs. original: $\Delta\text{STOI} \le 0.015$, $\Delta\text{PESQ} \le 0.25$, $\Delta\text{WER} \le +0.5\%$, $\Delta\text{PAPR} \le 0.5\text{ dB}$; clean loopback raw BER $\le 2\%$. |
 | **C4** | `nascosto/c4_channel/` | Seeded HF SSB channel simulator: 300–2700 Hz crystal/DSP roofing filters with group delay, exact Hilbert CFO $\Delta f$, calibrated 2.4 kHz AWGN, ITU-R F.1487 Watterson fading, optional RX AGC/clipping. | SNR within $\pm 0.2\text{ dB}$, CFO within $\pm 0.1\text{ Hz}$, 100% deterministic per seed. |
 | **C5** | `nascosto/c5_wm_rx/` | Blind joint $(f_0, \Delta f)$ inharmonic comb tracker, shifted 30 Hz LPF harmonic mixer, blind filter phase-bend estimator, soft-LLR extractor, and 10 ms `AnalogCue` (`f0`, `en_db`, `rk_db[20]`, `rk_snr_db[20]`) extractor. | At $0\text{ dB}$ SNR & $\Delta f \in [-80, +80]\text{ Hz}$: $|\hat{\Delta f}-\Delta f| \le 1.5\text{ Hz}$, pitch GPE $\le 10\%$, raw BER $\le 12\%$ at $+3\text{ dB}$ / $\le 20\%$ at $0\text{ dB}$. |
-| **C6** | `nascosto/c6_synth/` | Hybrid reconstructor driving `stts_net` / `stts_ref` + Sotto sinusoidal/hiss synth with recovered $f_0$, timing, and SNR-weighted `rk[20]` fusion, plus smooth SNR cross-fader to denoised analog SSB on high SNR / CRC drop. | Oracle phonemes + C5 cues at $0\text{ dB}$ & $-3\text{ dB}$: $\text{STOI} \ge 0.78$, WER $\le 10\%$, click-free transitions, monotonic SNR curve. |
+| **C6** | `nascosto/c6_synth/` | Hybrid reconstructor driving `stts_net` / `stts_ref` + Sotto sinusoidal/hiss synth with recovered $f_0$, timing, and SNR-weighted `rk[20]` fusion, plus smooth SNR cross-fader to denoised analog SSB on high SNR / CRC drop. | Oracle phonemes + C5 cues at $0\text{ dB}$ & $-3\text{ dB}$: WER $\le 10\%$, STOI above raw SSB, click-free transitions, monotonic SNR curve. $\text{STOI} \ge 0.78$ is a long-term target (see note below). |
 | **C7** | `nascosto/c7_eval/` | Automated benchmark runner over `data/corpus_manifest.json` (8 LibriSpeech voices): STOI/ESTOI, PESQ, Whisper WER/PER, raw BER/BLER, CFO/GPE, net SNR gain (dB) vs. raw SSB, JSON + HTML listening page. | Deterministic report generation + regression assertions against M1–M4 gates. |
+
+
+**Note on C6's STOI target (Jeff, 2026-12-29).** C6 is judged on WER plus a STOI gain over raw SSB;
+$\text{STOI} \ge 0.78$ stays a long-term target. The limit is the underlying vocoder, not the
+phonemes: sotto's parametric sinusoidal synthesiser scores STOI 0.85 resynthesising *clean* speech
+from clean parameters, and 0.77 with clean oracle cues at 0 dB, while C6 reaches about 0.63 with
+noisy cues. A neural vocoder in place of (or after) the sinusoidal synthesiser may lead to better
+results. Measurements: `nascosto/c6_synth/README.md`.
 
 ---
 

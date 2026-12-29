@@ -1,0 +1,2 @@
+# Synthesized test phrases are committed on purpose (the root .gitignore drops *.flac).
+!*.flac
