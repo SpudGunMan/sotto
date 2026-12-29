@@ -34,6 +34,7 @@ from tts import stts_ref as R
 from . import align as AL
 from . import analysis as A
 from . import cues as C
+from . import stts_drive as D
 from .synth import C6Config, HybridSynth
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -206,7 +207,7 @@ def _rx_timing(ev, z):
     tb = np.minimum(np.concatenate([[0], np.cumsum(frames) * 2]), len(Ft))
     rb = np.interp(tb, np.arange(len(Ft) + 1), np.r_[m, len(Fr)]) * 10.0
     rb[0], rb[-1] = 0.0, len(z) / 16.0
-    return AL.events_from_bounds(ids, np.maximum.accumulate(rb))
+    return AL.events_from_bounds(ids, np.maximum.accumulate(rb), lag_ms=D.VOICE_LAG_MS)
 
 
 def _voice_timing(ev, z):
@@ -214,7 +215,7 @@ def _voice_timing(ev, z):
     ids = [e.ph_id for e in ev]
     _, fr = AL.tts_render(ids)
     tb = np.concatenate([[0], np.cumsum(fr)]) * 20.0
-    return AL.events_from_bounds(ids, tb * (len(z) / 16.0) / tb[-1])
+    return AL.events_from_bounds(ids, tb * (len(z) / 16.0) / tb[-1], lag_ms=D.VOICE_LAG_MS)
 
 
 EXPERIMENTS = (
@@ -240,10 +241,35 @@ def main(argv=None):
     ap.add_argument("--snrs", type=float, nargs="+", default=[-3.0, 0.0])
     ap.add_argument("--asr", default=os.environ.get("NASCOSTO_ASR", ""))
     ap.add_argument("--transcripts")
-    ap.add_argument("--corpus", choices=("human", "synth"), default="human")
-    ap.add_argument("--cues", choices=("standin", "c5"), default="standin",
+    ap.add_argument("--corpus", choices=(
+        "human",
+        "synth",
+    ), default="human")
+    ap.add_argument("--cues", choices=(
+        "standin",
+        "c5",
+    ), default="standin",
                     help="standin: c6_synth/cues.py with C5-gate pitch errors; c5: C5's WmReceiver")
-    ap.add_argument("--channel", choices=("standin", "c4"), default="standin",
+    ap.add_argument("--phonemes", choices=(
+        "oracle",
+        "c1-oracle",
+        "c1-ctc",
+    ), default="oracle",
+                    help="oracle: align.py; c1-oracle: C1's OracleFrontend; c1-ctc: C1's CtcPhones on the clean TX "
+                         "audio (needs --zipa)")
+    ap.add_argument("--timing", choices=(
+        "15ms",
+        "60ms",
+        "120ms",
+        "none",
+    ), default="15ms",
+                    help="C1 packer timing for the c1 phoneme sources; none: C6 times the phonemes at RX by "
+                         "warping the voice onto the noisy audio")
+    ap.add_argument("--zipa", help="folder of sherpa-onnx-zipa-small-crctc-multi-lang-int8 for c1-ctc")
+    ap.add_argument("--channel", choices=(
+        "standin",
+        "c4",
+    ), default="standin",
                     help="standin: band-pass + in-band AWGN; c4: C4's HfSsbChannel, ssb_crystal8, df +50 Hz")
     ap.add_argument("--espeak", action="store_true", help="spell with espeak-ng (as the voices were trained)")
     ap.add_argument("--experiments", action="store_true")
@@ -259,7 +285,29 @@ def main(argv=None):
                 print(f"{cid}: no text and no recogniser, skipped", file=sys.stderr)
                 continue
             text = asr(x)
-        ev = AL.align(x, text, espeak=a.espeak)
+        if a.phonemes == "oracle":
+            ev = AL.align(x, text, espeak=a.espeak)
+        else:
+            from nascosto.c1_phoneme.codec import TokenCodec
+            from nascosto.c1_phoneme.frontend import OracleFrontend, SpeechFrontend
+            codec = TokenCodec(timing=a.timing)
+            if a.phonemes == "c1-oracle":
+                from nascosto.c1_phoneme import oracle as c1o
+                ct = c1o.corpus_text()               # C1's own text and pronunciations for the corpus clips
+                if cid in ct["clips"]:
+                    fe = OracleFrontend.for_clip(cid, codec)
+                else:
+                    fe = OracleFrontend(text.lower(), ct["say"], codec)   # all-caps reads as letters
+            else:
+                from nascosto.c1_phoneme.recognizer import CtcPhones
+                fe = SpeechFrontend(CtcPhones(a.zipa), codec)
+            try:
+                payload = fe.pack(fe.extract(x))
+            except RuntimeError as err:          # C1's aligner refuses text that doesn't fit
+                print(f"  {cid}: skipped ({err})", file=sys.stderr)
+                continue
+            ev = fe.unpack(payload)
+            print(f"  {cid}: {len(payload) * 8 / (len(x) / 16000):.1f} bps", flush=True)
         an = A.analyse_clean(x)
         clips.append((cid, x, text, ev, an))
     exps = EXPERIMENTS if a.experiments else EXPERIMENTS[:1]
@@ -283,6 +331,8 @@ def main(argv=None):
                     f0, vp = C.degrade_pitch(an["f0"], an["voiced_prob"], seed=1)
                     cs = C.extract(z, f0, vp)
                 e2 = ev if fn is None else fn(ev, z)
+                if a.phonemes != "oracle" and a.timing == "none":
+                    e2 = _rx_timing(e2, z)
                 y = HybridSynth(C6Config()).reconstruct(e2, cs, z)
                 s_raw.append(stoi(x, z, 16000))
                 s_b.append(stoi(x, y, 16000))

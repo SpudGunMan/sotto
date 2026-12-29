@@ -84,13 +84,15 @@ def events_to_frames(events: Sequence[PhonemeEvent], n20: int):
     """Events -> (ids, frames per token on the 20 ms grid, covered[n20] bool, conf[n20]).
 
     Gaps of a frame or more before, between and after events are filled (BOS, word space, EOS)
-    and marked uncovered; overlaps are clipped; tokens shorter than a frame get zero frames."""
+    and marked uncovered, unless the next event is that filler, which then starts at the gap;
+    overlaps are clipped; tokens shorter than a frame get zero frames."""
     end_ms = n20 * 20.0
     ids, b, cov, conf = [], [0.0], [], []
     for e in sorted(events, key=lambda e: e.start_ms):
         s = float(min(max(e.start_ms, b[-1]), end_ms))
-        if s - b[-1] >= 20.0:
-            ids.append(R.BOS_ID if not ids else SPACE_ID)
+        fill = R.BOS_ID if not ids else SPACE_ID
+        if s - b[-1] >= 20.0 and int(e.ph_id) != fill:   # an event that is the filler itself just starts earlier
+            ids.append(fill)
             b.append(s)
             cov.append(False)
             conf.append(0)
@@ -113,6 +115,34 @@ def events_to_frames(events: Sequence[PhonemeEvent], n20: int):
         covered[fb[k]:fb[k + 1]] = cov[k]
         cf[fb[k]:fb[k + 1]] = conf[k]
     return ids, frames, covered, cf
+
+
+PROSODY_IDS = frozenset(range(2, 13))   # word space, punctuation, stress and length marks
+
+
+def restore_prosody_frames(ids, frames, predicted):
+    """Give zero-length prosody tokens the frames the voice expects.
+
+    The voices were trained on Kokoro's timing, where a stress mark or a word space holds a few
+    frames of its own (the voice predicts 1-4). C1's timeline (c1_phoneme/timeline.py) sends them
+    at 1 ms, and a voice that sees them with no frames mumbles (C1-oracle WER 18% -> 6%, 4 clips).
+    Each such token takes min(predicted, 3) frames from the phone after it (or before it, at the
+    end), never leaving that phone with fewer than one frame."""
+    frames = np.asarray(frames, int).copy()
+    n = len(ids)
+    for k in range(n):
+        if ids[k] not in PROSODY_IDS or frames[k] > 0:
+            continue
+        want = int(min(max(predicted[k], 1), 3))
+        for j in list(range(k + 1, n)) + list(range(k - 1, -1, -1)):
+            if ids[j] in PROSODY_IDS:
+                continue
+            take = min(want, frames[j] - 1)
+            if take > 0:
+                frames[j] -= take
+                frames[k] += take
+            break
+    return frames
 
 
 def _inband_db(f0, rk, lo=300.0, hi=2700.0):
@@ -178,8 +208,11 @@ class HybridSynth:
 
         # TTS on the 20 ms grid, then repeated onto 10 ms
         if events:
-            ids, frames, covered20, conf20 = events_to_frames(events, n20)
-            x, _ = D.token_states(ids, cfg.voice)
+            lag = D.VOICE_LAG_MS
+            shifted = [PhonemeEvent(e.ph_id, e.start_ms + lag, e.dur_ms, e.conf_q8) for e in events]
+            ids, frames, covered20, conf20 = events_to_frames(shifted, n20)
+            x, predicted = D.token_states(ids, cfg.voice)
+            frames = restore_prosody_frames(ids, frames, predicted)
             p = D.head_to_params(D.head_frames(x, frames, cfg.voice))
         else:
             ids, frames = [], np.zeros(0, int)

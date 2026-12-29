@@ -11,7 +11,7 @@ phonemes, C5's 10 ms analog cues and the received SSB audio into boosted 16 kHz 
 | `analysis.py` | sotto-scale analysis on the cue grid (YIN pitch, harmonic powers, rate-K envelope) |
 | `cues.py` | stand-in `AnalogCue` extractor until C5 lands (noise-subtracted harmonic powers; pitch from the caller, with C5-gate errors from `degrade_pitch`) |
 | `denoise.py` | decision-directed Wiener filter for the analog path |
-| `align.py` | stand-in oracle aligner until C1's: the voice reads the text, DTW onto the real audio (10 ms median boundary error on a known-truth test) |
+| `align.py` | this folder's oracle aligner: the voice reads the text (espeak spelling), DTW onto the real audio (10 ms median boundary error on a known-truth test); the gate can use C1's instead (`--phonemes`) |
 | `gate.py` | offline corpus gate and the coarser-phoneme study (needs an ASR) |
 
 ## How it works
@@ -116,9 +116,41 @@ sent, 40 ms steps are nearly free and 80 ms steps are not. The inventory should 
 Erasures are the expensive failure: 10% of phonemes lost costs more than dropping all timing, so
 spare bits are better spent on FEC than on durations.
 
+## With C1's phonemes (C5 cues, 0 dB, -3 dB)
+
+C1's events go through its `TokenCodec` (pack, then unpack) before C6 sees them; the bit rates
+are the packed payloads over the clips. "no timing" sends ids only and C6 times them at the
+receiver by warping the voice onto the noisy audio (`gate._rx_timing`).
+
+| phonemes | timing | bit rate | STOI 0 / -3 dB | WER 0 / -3 dB |
+| --- | --- | --- | --- | --- |
+| this folder's aligner (espeak spelling) | exact | - | 0.623 / 0.606 | 7.2% / 7.1% |
+| C1 oracle (known words, PocketSphinx) | 15 ms | 59-70 bps | 0.641 / 0.626 | 11.5% / 9.6% |
+| C1 oracle | none | 33-43 bps | 0.474 / 0.435 | 10.4% / 8.1% |
+| C1 recognizer (ZIPA small CTC) | 15 ms | 61-77 bps | 0.583 / 0.565 | 10.6% / 8.9% |
+| C1 recognizer | none | 37-51 bps | 0.451 / 0.416 | 15.6% / 13.4% |
+
+Raw SSB is STOI 0.576 / 0.525 and WER 40.3% / 73.9%.
+
+- With 15 ms timing, C1's real recognizer is level with C1's own oracle (WER within 1 point), and
+  both trail this folder's espeak-spelled aligner by 2-4 points: the voice was trained on espeak's
+  spelling, and C1 spells with CMUdict through PocketSphinx. STOI with the recognizer's timing is
+  just above raw at 0 dB (0.583 vs 0.576); the oracle's timing gets 0.641.
+- Without timing the recognizer costs 5 more points (15.6% / 13.4%), at 37-51 bps.
+- Without timing, words hold up (WER 10-17%) at 40-45 bps, but STOI falls below raw SSB: the
+  receiver's warping loses time alignment with the talker. Timing is what keeps STOI above raw.
+- Three C6 fixes came from C1's events. C1 gives stress marks and word spaces 1 ms, which the
+  voice turned into mumbling (WER 18% to 6% on 4 clips once `restore_prosody_frames` lends them up
+  to 3 frames). The voice's sound runs about 35 ms ahead of its token frames, so C6 now plays
+  events 35 ms late (`stts_drive.VOICE_LAG_MS`; C1-oracle STOI 0.50 to 0.63) and this folder's
+  aligner subtracts the same lag. And a gap before a BOS or word-space event no longer gets a
+  second BOS or space put in front of it (C1 oracle 15 ms WER 14.5% to 11.5% at 0 dB).
+
 ## Running
 
     python -m pytest -q nascosto/tests/test_c6_synth.py      # ~7 s, no ASR
     python -m nascosto.c6_synth.gate --espeak --asr parakeet:DIR --snrs -3 0 [--cues c5] [--channel c4] [--experiments] [--corpus synth]
+    python -m nascosto.c6_synth.gate --espeak --asr parakeet:DIR --cues c5 --phonemes c1-ctc --zipa DIR --timing none
 
-Still to do when C1 lands: swap `align.py` for C1's aligner in the gate.
+`--phonemes c1-oracle` needs pip `pocketsphinx`; `c1-ctc` needs pip `kaldi_native_fbank` and C1's
+ZIPA model folder.
