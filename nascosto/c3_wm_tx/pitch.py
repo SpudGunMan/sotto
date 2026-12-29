@@ -32,7 +32,7 @@ class PitchTracker:
     """push(x) takes 8 kHz audio whose useful band is lo..hi Hz; decided() returns the frames
     settled since the last call as (f0 Hz, voiced)."""
 
-    unvoiced = 0.50                # score of the unvoiced state
+    unvoiced = 0.42                # score of the unvoiced state
     corr = 0.5                     # weight of the correlation against the comb
     move = 2.0                     # cost per unit of log pitch change between frames
     switch = 0.10                  # cost of turning voicing on or off

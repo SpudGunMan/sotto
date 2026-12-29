@@ -75,7 +75,7 @@ The sender marks a slot only when all of this holds for the whole slot:
 
 1. The speech is voiced in the full band and after a 300 to 2700 Hz filter, which is what a
    receiver hears.
-2. The two pitch tracks agree within 5%. The pitch used is the filtered one.
+2. The two pitch tracks agree within 3%. The pitch used is the filtered one.
 3. The slot it was handed has `voiced = True` and `n_bits > 0`.
 
 Otherwise the audio passes through unchanged. There is no flag in the audio for this, so:
@@ -88,6 +88,12 @@ Otherwise the audio passes through unchanged. There is no flag in the audio for 
 
 ## Notes for the receiver
 
+- **Pitch.** `pitch.PitchTracker(300, 2700)` is what the sender marks against. A receiver that uses
+  the same tracker on clean audio reads 1% of bits wrong; sotto's encoder tracker, which makes
+  different mistakes, read 2 to 3% wrong. It has not been tried in noise, and it assumes no tuning
+  error.
+- **Noise.** Weak carriers near 2 kHz go under first. RESULTS.md has the bit errors to expect with
+  perfect pitch and tuning.
 - **Tuning error.** Partial `k` lands at `k f + df`. Moving by `k f + df` or by `k f` gives the same
   `D_k` as long as `df` stays inside the low-pass filter; with a 30 Hz filter and `df` up to 80 Hz
   it doesn't, so `df` has to be found first.
@@ -111,16 +117,17 @@ Otherwise the audio passes through unchanged. There is no flag in the audio for 
    degrees from the original, so neighbouring slots can be almost 180 degrees apart. Here each slot
    moves at most 90 degrees from the previous slot. In a long vowel the total can therefore pass
    90 degrees from the original, which SPEC.md's table rules out.
-3. **The glide between slots is longer** than the watermark's 8 ms.
+3. **The glide between slots is longer**: the whole way from one slot's middle to the next (32 ms),
+   where the watermark blends over 8 ms.
 
-Measured with a quick prototype over the eight corpus clips in Mode A (narrowband PESQ against the
-original; the most a perfect copy can score is 4.55):
+The first two were tried one at a time with the watermark's own code and pitch tracker, over the
+eight corpus clips in Mode A (narrowband PESQ against the original; a perfect copy scores 4.55):
 
 | | PESQ, mean | Clean bit errors | Marked bits read |
 |---|---|---|---|
-| `watermark/harmonic.py` as it stands | 4.04 | 1.8% | 91.8% |
-| with change 1 | 4.04 | 1.6% | 96.4% |
-| with change 2 alone | 4.11 | 2.2% | 90.5% |
-| with all three (24 ms glide) | 4.32 | 1.9% | 95.9% |
+| `watermark/harmonic.py` as it stands | 4.04 | 1.8% | 92% |
+| with change 1 | 4.04 | 1.6% | 96% |
+| with change 2 | 4.11 | 2.2% | 90% |
+| with all three | 4.37 | 2.0% | 96% |
 
-PESQ is mostly blind to phase, so these numbers don't replace listening.
+C3 as built also has its own pitch tracker (`pitch.py`). RESULTS.md has its numbers.

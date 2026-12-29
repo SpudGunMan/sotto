@@ -11,9 +11,10 @@ from .embedder import KMAX, PitchPath
 from .layout import carriers
 
 
-def read(pcm: np.ndarray, n_bits: int, path: PitchPath | None = None) -> list[WmSlotRx]:
+def read(pcm: np.ndarray, n_bits: int, path: PitchPath | None = None, raw: bool = False) -> list:
     """One WmSlotRx per whole slot of marked 16 kHz audio, from its own pitch track of what it
-    hears. n_bits is 0 (an erasure) where it hears no steady pitch."""
+    hears (or the pitch path it is given). n_bits is 0, an erasure, where it hears no steady pitch.
+    raw=True returns the soft values as they are, an array per slot, in place of WmSlotRx."""
     x = np.concatenate([np.asarray(pcm, float), np.zeros(16000)])
     x8 = dsp.Fir(dsp.DECIMATE, 2).push(x)
     if path is None:
@@ -27,7 +28,7 @@ def read(pcm: np.ndarray, n_bits: int, path: PitchPath | None = None) -> list[Wm
     for j in range(len(pcm) // WM_SLOT_SAMPLES_16K):
         f0 = path.slot(j)
         if not f0:
-            out.append(WmSlotRx(j, 0, 0, (), 0.0, 0.0, 0.0))
+            out.append(np.zeros(0) if raw else WmSlotRx(j, 0, 0, (), 0.0, 0.0, 0.0))
             continue
         i = j * dsp.SLOT8
         z = np.zeros((KMAX + 1, dsp.SLOTZ), complex)
@@ -37,6 +38,9 @@ def read(pcm: np.ndarray, n_bits: int, path: PitchPath | None = None) -> list[Wm
             r, a = dsp.triplet(z[k - 1], z[k], z[k + 1])
             s[b] -= a * r.real                    # positive favours bit 1
             w[b] += a
+        if raw:
+            out.append(s)
+            continue
         llr = np.round(127 * np.clip(s / w, -1, 1)).astype(int)
         llr[(llr == 0) & (s > 0)], llr[(llr == 0) & (s < 0)] = 1, -1
         out.append(WmSlotRx(j, 255, n_bits, tuple(int(v) for v in llr), f0, 0.0, 100.0))

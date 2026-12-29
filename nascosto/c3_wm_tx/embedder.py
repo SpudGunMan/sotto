@@ -16,7 +16,7 @@ from . import dsp, pitch
 from .layout import carriers
 
 SLOT = WM_SLOT_SAMPLES_16K
-AGREE = 0.05                       # the two pitch tracks agree within this (log)
+AGREE = 0.03                       # the two pitch tracks agree within this (log)
 JUMP = 0.10                        # a pitch step between frames above this is not one voice
 GLIDE = 1.0                        # share of a slot the angle takes to move between two slots
 KMAX = 42                          # 2600 Hz at the lowest pitch, plus its upper reference

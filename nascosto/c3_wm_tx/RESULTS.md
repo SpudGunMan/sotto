@@ -1,0 +1,104 @@
+# C3 against its gate
+
+Measured 2026-12-28 over all eight clips of `data/corpus_manifest.json` (about 98 s), each with
+three random bit patterns; a clip's numbers are the average of its three. Make it again with `python -m nascosto.c3_wm_tx.measure --noise`
+(needs pesq and pystoi, and soundfile or ffmpeg for the FLACs).
+
+| Gate (SPEC.md, clean audio) | Limit | Mode A (4 bits) | Mode B (2 bits) | |
+|---|---|---|---|---|
+| STOI drop | 0.015 | 0.002, worst clip 0.003 | 0.001 | pass |
+| PESQ drop, narrowband | 0.25 | 0.18, worst clip 0.22 | 0.08, worst clip 0.13 | pass |
+| PAPR change | +0.5 dB | -0.56 dB, worst clip +0.22 | -0.46 dB, worst clip +0.01 | pass |
+| Raw bit errors, loopback | 2% | 1.1%, worst clip 2.2% | 1.0%, worst clip 2.0% | pass |
+| WER change | +0.5 points | not measured | not measured | open |
+
+- **WER is open.** It needs Whisper weights, which come from huggingface.co, and the machine this was
+  built on can't reach that site. At a normal reading pace the clips hold roughly 250 words (an
+  estimate: the corpus has no transcripts), so one wrong word moves WER by about 0.4 points. The
+  gate allows one word at most, so eight clips can't settle it. A set of 2,000 words or more could.
+- **PESQ hears little of phase**, which is all C3 changes. The number says the spectrum is intact.
+  Whether the voice sounds natural needs ears: `measure --listen DIR` writes the pairs.
+- **Wideband PESQ** isn't in the gate. Mode A drops 0.21 on average, and 0.26 on two female clips.
+- **The loopback reader** finds the pitch by itself from the marked audio but is told where the slots
+  start, and there is no channel in between. Blind timing and tuning error are C5's.
+
+## Mode A
+
+| Clip | PESQ drop (nb) | PESQ drop (wb) | STOI drop | PAPR change, dB | Bit errors | Marked bits read | Bits/s sent |
+|---|---|---|---|---|---|---|---|
+| female_libri198 | 0.18 | 0.21 | 0.002 | -1.21 | 1.9% | 92% | 56 |
+| libri_2428_m | 0.18 | 0.22 | 0.002 | -1.49 | 0.2% | 98% | 46 |
+| libri_251_m | 0.15 | 0.16 | 0.001 | -0.31 | 0.3% | 99% | 40 |
+| libri_3081_f | 0.22 | 0.26 | 0.002 | +0.02 | 0.6% | 97% | 51 |
+| libri_3536_f | 0.22 | 0.26 | 0.002 | -1.48 | 2.2% | 95% | 59 |
+| libri_6313_f | 0.18 | 0.22 | 0.003 | +0.02 | 1.7% | 95% | 47 |
+| libri_652_m | 0.14 | 0.15 | 0.001 | -0.20 | 0.4% | 96% | 25 |
+| libri_777_m | 0.15 | 0.17 | 0.002 | +0.22 | 0.7% | 97% | 35 |
+| **All** | 0.18 | 0.21 | 0.002 | -0.56 | 1.1% | 96% | 45 |
+
+Of the slots the reader took as voiced, 9% carried nothing.
+
+## Mode B
+
+| Clip | PESQ drop (nb) | PESQ drop (wb) | STOI drop | PAPR change, dB | Bit errors | Marked bits read | Bits/s sent |
+|---|---|---|---|---|---|---|---|
+| female_libri198 | 0.09 | 0.10 | 0.001 | -0.94 | 2.0% | 98% | 28 |
+| libri_2428_m | 0.08 | 0.09 | 0.001 | -1.46 | 0.1% | 99% | 23 |
+| libri_251_m | 0.05 | 0.05 | 0.001 | +0.01 | 0.0% | 98% | 20 |
+| libri_3081_f | 0.10 | 0.11 | 0.001 | +0.01 | 1.0% | 99% | 26 |
+| libri_3536_f | 0.13 | 0.15 | 0.001 | -0.41 | 1.5% | 97% | 30 |
+| libri_6313_f | 0.07 | 0.08 | 0.001 | -0.16 | 1.7% | 98% | 23 |
+| libri_652_m | 0.07 | 0.07 | 0.001 | -0.33 | 0.2% | 96% | 12 |
+| libri_777_m | 0.03 | 0.04 | 0.001 | -0.36 | 0.6% | 98% | 18 |
+| **All** | 0.08 | 0.09 | 0.001 | -0.46 | 1.0% | 98% | 22 |
+
+Of the slots the reader took as voiced, 9% carried nothing.
+
+## How many bits there are
+
+SPEC.md section 2 plans on 45 to 60% of slots being voiced, which gives 55 to 75 bit/s in Mode A.
+On these clips C3 can safely mark 36%, which gives **45 bit/s in Mode A and 22 in Mode B**, before
+error correction, and from 25 to 59 bit/s between talkers. A looser voicing
+threshold marked 38% of slots, but then more of what the reader took as voiced carried nothing (14%
+against 9%).
+
+## What noise leaves
+
+The same marked clips in white noise, through a 300 to 2700 Hz filter. The reader is given the
+sender's own pitch, the slot grid and exact tuning, so pitch, timing and tuning errors, which C5 will have, play no
+part. A better way of reading weak harmonics could still beat it. SNR is over the whole clip, pauses included. The capacity
+columns come from how trustworthy each soft value turned out to be.
+
+| SNR in 2.4 kHz | Mode A: bit errors | Mode A: most a perfect code could carry | Mode B: bit errors | Mode B: most a perfect code could carry |
+|---|---|---|---|---|
+| none | 2% | 41 bit/s | 1% | 21 bit/s |
+| 20 dB | 11% | 32 bit/s | 13% | 15 bit/s |
+| 10 dB | 21% | 21 bit/s | 23% | 10 bit/s |
+| 6 dB | 26% | 17 bit/s | 30% | 7 bit/s |
+| 3 dB | 29% | 13 bit/s | 33% | 5 bit/s |
+| 0 dB | 33% | 10 bit/s | 36% | 4 bit/s |
+
+- C5's gate asks for at most 12% raw errors at +3 dB and 20% at 0 dB. With perfect pitch and tuning
+  this reads 29% and 33% over all marked bits. A receiver can lower its number by erasing weak
+  bits, which leaves fewer of them.
+- At 0 dB about 10 bit/s could get through with a perfect code, against the 38 to 52 bit/s SPEC.md
+  plans for phonemes. On these clips the spectrum near 2 kHz is on average 13 dB below that near 500 Hz
+  (3 to 22 dB between talkers), and each reading of `D_k` needs three weak harmonics at once.
+- **A wider Mode B would be stronger.** Two bits spread over Mode A's 500 to 2600 Hz instead of 900
+  to 2000 read 21% wrong at +3 dB where Mode B reads 33%, and carried about 10 bit/s against 5. The
+  PESQ drop was 0.18, inside the gate. That was a one-off trial; it needs a change to SPEC.md's
+  Mode B band, so it isn't built.
+
+## Cost
+
+The delay is 180 ms at most (`StreamingEmbedder.DELAY`): 60 ms of it is the pitch tracker waiting to
+be sure, and most of the rest is the slot being marked and the one after it. On one desktop core the
+Python runs about ten times faster than real time.
+
+## Where C3 departs from SPEC.md
+
+- SPEC.md limits the rotation to 90 degrees from the original. C3 limits it to 90 degrees from one
+  slot to the next, so in a long vowel it can add up to more. In the watermark's own code that
+  raised PESQ from 4.04 to 4.11, and it is what makes the longer glide smooth.
+- SPEC.md writes `D_k` with halves of the neighbours' phases. MODULATION.md says why C3 uses the
+  whole form.
