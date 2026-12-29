@@ -156,7 +156,8 @@ marked audio read both ways, two references at 600 Hz and up):
   it. A better reader could raise either form.
 - Mild fading is one run with one seed (`watterson_good`).
 
-`PRE=1`, `TRACKER=noisy` and `pr226.py` need `render_examples.py` and `noisy_pitch.py` from 226.
+Jeff picked the first row's reading, on top of 226. It is layout version 2 in `MODULATION.md`, and C3's
+Mode H; its own numbers are in `RESULTS.md`.
 Settings: `SCHEMES=3b LOW=600 PLOW=600`, and `DQ=600` for 226 in `tremolo.py`.
 
 ## What idea 3b would change

@@ -1,5 +1,7 @@
 # C3 against its gate
 
+This is layout version 1, Modes A and B, down to [Mode H](#mode-h-layout-version-2).
+
 Measured 2026-12-28 over all eight clips of `data/corpus_manifest.json` (about 98 s), each with
 three random bit patterns; a clip's numbers are the average of its three. Make it again with `python -m nascosto.c3_wm_tx.measure --noise`
 (needs pesq and pystoi, and soundfile or ffmpeg for the FLACs).
@@ -89,6 +91,44 @@ columns come from how trustworthy each soft value turned out to be.
   to 2000 read 21% wrong at +3 dB where Mode B reads 33%, and carried about 10 bit/s against 5. The
   PESQ drop was 0.18, inside the gate. That was a one-off trial; it needs a change to SPEC.md's
   Mode B band, so it isn't built.
+
+## Mode H (layout version 2)
+
+Jeff chose this design by ear and by bit rate on 2026-12-28, knowing that it costs voice quality. It
+misses two limits of the gate above, which was written for Mode A. The voice is scored against itself
+with the treble already lifted. Make it again with `measure --mode H --noise`.
+
+| Gate | Limit | Mode H (48 places, about 20 to 40 sent) | |
+|---|---|---|---|
+| STOI drop | 0.015 | 0.006, worst clip 0.009 | pass |
+| PESQ drop, narrowband | 0.25 | 0.39, worst clip 0.60 | **over** |
+| PAPR change from marking | +0.5 dB | -0.35 dB, worst clip +0.33 | pass |
+| Raw bit errors, loopback | 2% | 4.8%, worst clip 6.8% | **over** |
+| WER change | +0.5 points | not measured | open |
+
+- **The bit errors are not all the reader's.** Told the sender's own pitch it still reads 3% wrong: a
+  weak harmonic beside a strong one doesn't always settle within a slot. A code that is built for 35 to
+  40% errors in noise won't notice.
+- **It sends 240 bit/s raw** (164 to 358 between talkers), before error correction. The loopback reader
+  finds 91% of them.
+
+What a perfect code could carry, over C4's channel: crystal filters at both ends, and a receiver that
+finds the tuning, the pitch and the pulse phase by itself (`race/onair.py`, `SCHEMES=v2 LOW=600 PLOW=600`,
+`PRE=1` for the lift). It is told where the slots start and how loud the noise is.
+
+| | 0 dB | 3 dB | 6 dB |
+|---|---|---|---|
+| 20 Hz off tune | 17 | 24 | 33 bit/s |
+| 60 Hz off tune, the other way | 14 | 17 | 35 bit/s |
+| 20 Hz off tune, no treble lift | 11 | 19 | 28 bit/s |
+| 20 Hz off tune, mild fading (`watterson_good`) | 10 | 13 | 18 bit/s |
+
+One bit pattern and one noise seed each, so a few bit/s either way mean nothing.
+
+**The treble lift isn't free.** At the same average power it adds about 5 bit/s. But it raises the
+voice's peaks against its average by about 1 to 2 dB inside the SSB band, and a transmitter without a
+speech processor is limited by its peaks. At -2 dB with the lift this carries 10 bit/s, against 11 at 0 dB without. So the
+lift pays where a processor or compressor evens out the peaks, and gives nothing where none does.
 
 ## Cost
 

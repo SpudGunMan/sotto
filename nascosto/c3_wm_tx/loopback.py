@@ -8,7 +8,24 @@ from nascosto.contracts import WM_SLOT_SAMPLES_16K, WmSlotRx
 
 from . import dsp
 from .embedder import KMAX, PitchPath
-from .layout import carriers
+from .layout import BITS_V2, bits_v2, carriers, harmonics_v2, soft_v2
+
+_TH = 2 * np.pi * np.arange(1024) / 1024
+
+
+def _read_v2(f0: float, z: np.ndarray) -> list[tuple[int, float, float]]:
+    """(bit, soft value, weight) from one slot's harmonics. The pulse phase is the one that puts the
+    references on 0 and the data on the 45 degree points."""
+    refs, data = harmonics_v2(f0)
+    ks = np.array(refs + data)
+    r = np.exp(-1j * np.outer(_TH, ks)) * z[ks]
+    q = r[:, 2:]
+    fit = r[:, :2].real.sum(1) + (np.abs(q.real) + np.abs(q.imag)).sum(1) / np.sqrt(2)
+    out = []
+    for k, u in soft_v2(ks.tolist(), r[int(fit.argmax())], refs).items():
+        a = np.sqrt(np.abs(u)) + 1e-12
+        out += [(b, v / a, a / np.sqrt(2)) for b, v in zip(bits_v2(k), (u.real, u.imag))]
+    return out
 
 
 def read(pcm: np.ndarray, n_bits: int, path: PitchPath | None = None, raw: bool = False) -> list:
@@ -34,7 +51,10 @@ def read(pcm: np.ndarray, n_bits: int, path: PitchPath | None = None, raw: bool 
         z = np.zeros((KMAX + 1, dsp.SLOTZ), complex)
         z[1:] = dsp.harmonics(x8[i:], phi[i:], ks, dsp.SLOTZ)
         s, w = np.zeros(n_bits), np.full(n_bits, 1e-12)
-        for k, b in carriers(f0, n_bits):
+        for i, v, a in _read_v2(f0, z @ dsp.CORE / dsp.CORE.sum()) if n_bits == BITS_V2 else ():
+            s[i] += v
+            w[i] += a
+        for k, b in carriers(f0, n_bits) if n_bits != BITS_V2 else ():
             r, a = dsp.triplet(z[k - 1], z[k], z[k + 1])
             s[b] -= a * r.real                    # positive favours bit 1
             w[b] += a

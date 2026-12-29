@@ -11,7 +11,10 @@ import os
 import numpy as np
 import pytest
 
-from nascosto.c3_wm_tx import BANDS, PitchPhaseEmbedder, StreamingEmbedder, carriers, measure
+from nascosto.c3_wm_tx import (BANDS, BITS_V2, PitchPhaseEmbedder, StreamingEmbedder, TrebleLift, carriers,
+                                measure)
+from nascosto.c3_wm_tx.layout import angles_v2, bits_v2, harmonics_v2, soft_v2
+from nascosto.c3_wm_tx.lift import gain_db
 from nascosto.c3_wm_tx.loopback import read
 from nascosto.contracts import PhaseEmbedder, WmSlotTx
 
@@ -207,3 +210,92 @@ def test_gate_pesq(gate):
 def test_gate_stoi(gate):
     pytest.importorskip("pystoi")
     assert max(r["stoi_drop"] for r in gate) <= 0.015
+
+
+# ---- layout version 2 (Mode H) ----
+
+def test_v2_bits_and_angles_round_trip():
+    rng = np.random.default_rng(0)
+    for f0 in np.arange(65.0, 420.0, 1.3):
+        bits = rng.integers(0, 2, BITS_V2)
+        refs, data = harmonics_v2(f0)
+        assert len(refs) == 2 and len(data) >= 3
+        assert refs[0] * f0 >= 600 > (refs[0] - 1) * f0 and data[-1] * f0 <= 2700
+        a = angles_v2(f0, bits)
+        ks = refs + data
+        assert sorted(a) == ks
+        # any carrier phase, and a pulse phase the reader has already taken off
+        u = soft_v2(ks, np.array([np.exp(1j * (a[k] + 0.7)) for k in ks]), refs)
+        for k in data:
+            i, q = bits_v2(k)
+            assert u[k].real * (2 * bits[i] - 1) > 0.7
+            assert u[k].imag * (2 * bits[q] - 1) > 0.7
+
+
+def test_v2_sets_the_stated_phases_and_leaves_the_lows_alone():
+    """Measured with a DFT on a voice whose pitch doesn't move: the phase between neighbours, once
+    the two references have given the pulse phase."""
+    n, f0 = SLOT * 50, 125.0
+    t = np.arange(n) / 16000
+    ph = np.random.default_rng(3).uniform(0, 2 * np.pi, 27)
+    x = 0.02 * sum(np.cos(2 * np.pi * k * f0 * t + ph[k]) for k in range(1, 27))
+    slots = measure.bits_for(50, BITS_V2, 1)
+    e = PitchPhaseEmbedder()
+    y = e.embed(x, slots)
+    refs, data = harmonics_v2(f0)
+    assert sum(e.marked()) > 40
+    for j in np.flatnonzero(e.marked())[1:-1]:
+        mid = slice(j * SLOT + 192, j * SLOT + 320)
+        z = np.array([np.sum(y[mid] * np.exp(-2j * np.pi * k * f0 * t[mid])) for k in range(27)])
+        z /= np.abs(z) + 1e-9
+        step = z[refs[1]] * np.conj(z[refs[0]])
+        z *= np.conj(step) ** np.arange(27)
+        for k, u in soft_v2(refs + data, z[refs + data], refs).items():
+            i, q = bits_v2(k)
+            assert u.real * (2 * slots[j].bits[i] - 1) > 0.3, (j, k)
+            assert u.imag * (2 * slots[j].bits[q] - 1) > 0.3, (j, k)
+    s = slice(4096, 4096 + 8192)
+    for k in range(1, refs[0]):
+        w = np.exp(-2j * np.pi * k * f0 * t[s])
+        assert abs(np.sum(y[s] * w) / np.sum(x[s] * w) - 1) < 0.05, k
+
+
+# 190 and not 200 Hz: there the wobble moves harmonic 3 across 600 Hz, and the two ends may disagree on it
+@pytest.mark.parametrize("f0", [85.0, 125.0, 190.0, 270.0])
+def test_v2_synthetic_loopback(f0):
+    x = vowel(f0)
+    slots = measure.bits_for(len(x) // SLOT, BITS_V2, 1)
+    e = PitchPhaseEmbedder()
+    y = e.embed(x, slots)
+    data = harmonics_v2(f0)[1][:-1]                  # the last one comes and goes with the wobble
+    wrong = total = 0
+    for s, r, m in zip(slots, read(y, BITS_V2), e.marked()):
+        s.validate(), r.validate()
+        if m and r.n_bits:
+            for i in (i for k in data for i in bits_v2(k)):
+                total += 1
+                wrong += r.llr[i] == 0 or (r.llr[i] > 0) != s.bits[i]
+    assert total > 1.6 * len(data) * len(slots)
+    assert wrong <= 0.02 * total
+
+
+def test_v2_streams_and_mixes_with_unmarked_slots():
+    x = np.concatenate([np.zeros(3000), vowel(120.0, 1.0), vowel(230.0, 1.0)])
+    slots = {s.slot_idx: s for s in measure.bits_for(len(x) // SLOT + 1, BITS_V2, 1)
+             if s.slot_idx % 7}
+    whole = PitchPhaseEmbedder().embed(x, list(slots.values()))
+    st = StreamingEmbedder(slots.get)
+    y = np.concatenate([st.push(x[i:i + 160]) for i in range(0, len(x), 160)] + [st.flush()])
+    assert len(y) == len(x) and np.max(np.abs(y - whole)) < 1e-6
+
+
+def test_treble_lift():
+    x = np.random.default_rng(0).standard_normal(4000)
+    whole = TrebleLift().push(x)
+    lift = TrebleLift()
+    assert np.allclose(np.concatenate([lift.push(x[i:i + 7]) for i in range(0, 4000, 7)]), whole)
+    g = gain_db(np.array([300.0, 550.0, 2600.0]))
+    assert g[2] - g[0] > 9 and abs(g[1] + 3) < 0.5
+    t = np.arange(4000) / 16000
+    tone = np.sin(2 * np.pi * 2600.0 * t)
+    assert abs(20 * np.log10(np.std(TrebleLift().push(tone)[100:]) / np.std(tone)) - g[2]) < 0.1

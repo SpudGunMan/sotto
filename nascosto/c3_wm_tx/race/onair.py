@@ -19,8 +19,9 @@ from nascosto.c4_channel import HfSsbChannel
 from nascosto.contracts import ChannelConfig
 
 from .. import dsp, pitch
-from ..embedder import KMAX, SLOT, PitchPhaseEmbedder
-from ..layout import carriers
+from ..embedder import KMAX, SLOT, PitchPath, PitchPhaseEmbedder
+from ..layout import BITS_V2, bits_v2, carriers, harmonics_v2
+from ..lift import TrebleLift
 from ..measure import DATA, bits_for, load
 from .blind import W, WH, logcosh, runs, smooth_phase
 from .race import Clip, information
@@ -442,11 +443,17 @@ def job(a):
     path, scheme, cfo, fading = a
     x = load(path)
     if os.environ.get("PRE"):
-        from .render_examples import dx_preemph
-        x = dx_preemph(x)
+        x = TrebleLift().push(x)
     n = len(x) // SLOT
-    m = {"3b": 4, "3": 2}.get(scheme)
-    if m:
+    m = {"3b": 4, "3": 2, "v2": 4}.get(scheme)
+    if scheme == "v2":                                       # C3 itself, Mode H; run with LOW=600 PLOW=600
+        e = PitchPhaseEmbedder(); slots = bits_for(n, BITS_V2, 1)
+        y, plan = e.embed(x, slots).astype(float), None
+        marked = e.marked()
+        path8 = PitchPath(gate=True)
+        path8.push(dsp.Fir(dsp.DECIMATE, 2).push(np.concatenate([x, np.zeros(16000)])), True)
+        sent = {(j, k) for j in range(n) if marked[j] for k in harmonics_v2(path8.slot(j))[1]}
+    elif m:
         y, plan = send(Clip(x), np.random.default_rng(1), m)
     else:
         e = PitchPhaseEmbedder(); slots = bits_for(n, 4, 1)
@@ -460,7 +467,15 @@ def job(a):
         p = ch.last_info["noise_band_power"] or 1e-9
         sigma = np.sqrt(p * 8000 / 2400)
         rng = np.random.default_rng(5)
-        if m:
+        if scheme == "v2":
+            got, df = read(r, sigma, m)
+            v, b = [], []
+            for (j, k), u in got["neighbours"].items():
+                ok = (j, k) in sent
+                v += [u.real, u.imag]
+                b += [slots[j].bits[i] if ok else rng.integers(0, 2) for i in bits_v2(k)]
+            res[snr, "neighbours"] = (np.array(v), np.array(b), 2 * len(sent), df)
+        elif m:
             got, df = read(r, sigma, m)
             for form in got:
                 res[snr, form] = score(plan, got[form], form, m, rng) + (df,)
