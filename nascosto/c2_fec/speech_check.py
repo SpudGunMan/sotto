@@ -61,7 +61,9 @@ def check(args):
     ok = [b for b in fec.decode_slots(rx) if b.crc_ok]
     n["sent"] = len(msg) // size
     n["right"] = sum(b.payload == msg[size * b.block_idx:size * (b.block_idx + 1)] for b in ok)
-    n["wrong"] = len(ok) - n["right"]
+    # accepted but not right: sent, though given another block's index, or never sent at all
+    n["misplaced"] = sum(b.payload in {msg[i:i + size] for i in range(0, len(msg), size)} for b in ok) - n["right"]
+    n["wrong"] = len(ok) - n["right"] - n["misplaced"]
     n["false"] = sum(b.crc_ok for b in fec.decode_slots(hear(x, snr)))
     return n
 
@@ -69,8 +71,8 @@ def check(args):
 def main():
     with open(os.path.join(DATA, "corpus_manifest.json")) as f:
         paths = [c["path"] for c in json.load(f)["clips"]]
-    print("| Rate | SNR | Raw bit errors | Marked slots missed | Slots heard but not marked | Blocks received | Wrong "
-          "| Payload bit/s | False blocks, unmarked |\n|---|---|---|---|---|---|---|---|---|")
+    print("| Rate | SNR | Raw bit errors | Marked slots missed | Slots heard but not marked | Blocks received | Misplaced "
+          "| Wrong | Payload bit/s | False blocks, unmarked |\n" + 10 * "|---" + "|", flush=True)
     with workers() as pool:
         for name in ("1/2", "1/3", "1/4"):
             for snr in SNRS:
@@ -78,7 +80,7 @@ def main():
                 t = {k: sum(x[k] for x in r) for k in r[0]}
                 print(f"| {name} | {'none' if snr == 100 else f'{snr:.0f} dB'} | {t['bad'] / t['bits']:.1%} "
                       f"| {t['missed'] / t['marked']:.0%} | {t['extra'] / t['slots']:.0%} of all | {t['right']} of {t['sent']} "
-                      f"| {t['wrong']} | {32 * t['right'] / (t['slots'] * SLOT_S):.1f} | {t['false']} |", flush=True)
+                      f"| {t['misplaced']} | {t['wrong']} | {32 * t['right'] / (t['slots'] * SLOT_S):.1f} | {t['false']} |", flush=True)
 
 
 if __name__ == "__main__":

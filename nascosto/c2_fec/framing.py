@@ -35,10 +35,11 @@ class FecConfig:
     max_span: int = 256         # slots a block may stretch over; a longer pause starts it again
     # how far the receiver trusts the first and last slot of a voiced run, where voicing is misread
     edge_trust: float = 0.95
-    # soft agreement (1 = every value heard fits the decoded block) asked of the mean of two
-    # blocks that vouch for each other, and of a block on its own, above what noise reaches
-    pair_margin: float = 0.05
-    single_margin: float = 0.15
+    # bits beyond chance (surprise) asked of a block on its own, and of the mean of two or three
+    # blocks that vouch for each other. Noise that passes the CRC gives -4 +- 6, and rarely over 4
+    single_margin: float = 12.0
+    pair_margin: float = 4.0
+    triple_margin: float = 0.0
 
     def __post_init__(self):
         if self.crc_bits not in CRC_POLY:
@@ -55,11 +56,23 @@ class FecConfig:
         return ceil(self.n_info / self.rate / bps - 1e-9)
 
 
-def noise_quality(rate):
-    """Median agreement of a block decoded from noise: the more coded bits were heard for each
-    information bit, the less the code can bend to fit them. Measured 0.84, 0.754 and 0.713 at
-    rates 1/2, 1/3 and 1/4."""
-    return 0.585 + 0.51 * np.minimum(rate, 0.8)
+def surprise(soft: np.ndarray, coded: np.ndarray, n_info: int) -> np.ndarray:
+    """How sure it is that a decoded block was sent, in bits, for each of (batch, ...) soft values and
+    the coded bits decoded from them. Were the block picked at random, it would agree with the soft
+    values this well with a chance of about 2^-E (Chernoff's bound, whatever the values' sizes are).
+    The decoder had 2^n_info blocks to pick from, so noise gives E about n_info, and a block x bits
+    beyond that turns up in noise about once in 2^x tries. Returns x."""
+    s = np.asarray(soft, float).reshape(len(soft), soft[0].size if len(soft) else 0)
+    s = s / np.maximum(np.abs(s).max(1, keepdims=True, initial=0), 1e-9)
+    total = (s * (2.0 * coded.reshape(s.shape) - 1.0)).sum(1)
+    size, lo, hi = np.abs(s), np.full(len(s), -7.0), np.full(len(s), 7.0)      # log of the bound's free parameter
+    for _ in range(24):
+        mid = (lo + hi) / 2
+        low = (size * np.tanh(np.exp(mid)[:, None] * size)).sum(1) < total
+        lo, hi = np.where(low, mid, lo), np.where(low, hi, mid)
+    t = np.exp(lo)
+    log_cosh = np.logaddexp(0, -2 * t[:, None] * size) + t[:, None] * size - np.log(2)
+    return (t * total - log_cosh.sum(1)) / np.log(2) - n_info
 
 
 # -------------------------------------------------------------------------------------- CRC

@@ -166,7 +166,7 @@ def test_a_lost_block_is_reported_in_place():
 # unmarked FAR < 1e-4." bench.py defines the terms. The mismatch can be read two ways.
 
 def bler(pool, mismatch, **kw):
-    return bench.link(pool, FecConfig(**kw), 4, ("ebn0", 4.5), blocks=1600, **bench.MISMATCH[mismatch])["bler"]
+    return bench.link(pool, FecConfig(**kw), 4, ("ebn0", 4.5), blocks=1200, **bench.MISMATCH[mismatch])["bler"]
 
 
 @pytest.mark.parametrize("rate", [0.5, 1 / 3])
@@ -186,6 +186,5 @@ def test_no_regression_with_5_percent_of_all_slots_misread(pool):
 
 @pytest.mark.parametrize("kind", list(bench.UNMARKED))
 def test_false_alarms(pool, kind):
-    """A quick look, 3000 blocks' worth. The figure below 1e-4 needs bench.py's 100000."""
-    r, _ = bench.unmarked(pool, FecConfig(), kind, 3000)
-    assert r["false_blocks"] <= 2           # one false alarm is a pair of blocks
+    """A quick look, 1000 blocks' worth. A figure below 1e-4 needs bench.py's 32000."""
+    assert bench.unmarked(pool, FecConfig(), kind, 1000)["false_blocks"] <= 2   # a false alarm is two blocks

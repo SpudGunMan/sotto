@@ -32,7 +32,7 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):      # the pool is the pa
 import numpy as np                                          # noqa: E402
 
 from ..contracts import WM_SLOT_MS, WmSlotRx                # noqa: E402
-from . import FecConfig, SlotFec, StreamDecoder             # noqa: E402
+from . import FecConfig, SlotFec, StreamDecoder, conv, framing     # noqa: E402
 
 RUN = 5.0
 LEAN = 0.62             # share of natural-speech soft values that favour bit 0 (README.md)
@@ -152,44 +152,46 @@ def link(pool, cfg, bps, level, share=0.5, mismatch=0.05, lost=0.0, wild=False, 
 # ---------------------------------------------------------------------------------- false alarms
 
 UNMARKED = {
+    "speech": "the eight corpus clips unmarked, as C4's 300-2700 Hz filter and C3's loopback reader give them",
     "noise": "white noise, no lean",
-    "speech": "natural phases leaning 62% to 0, with noise as at 8% raw bit errors",
-    "lean80": "natural phases leaning 80% to 0, no noise",
+    "lean80": "random phases leaning 80% to 0, no noise",
     "zeros": "every voiced slot reads four strong 0s",
 }
 
 
 def run_unmarked(args):
-    """Slots of unmarked input -> (blocks' worth of voiced slots, blocks accepted, CRC passes)."""
-    cfg, bps, kind, slots, seed = args
+    """Slots of unmarked input -> (blocks' worth of voiced slots, blocks accepted, CRC passes).
+    There are only 98 s of speech, so each pass over it draws another whitening sequence, which
+    makes it a new trial of the receiver on the same soft values."""
+    cfg, kind, seed = args
     rng = np.random.default_rng(seed)
-    hear = runs(rng, slots, 0.5)
-    if kind == "noise":
-        x = rng.normal(size=(slots, bps))
-    elif kind == "speech":
-        x = natural(rng, (slots, bps)) + rng.normal(size=(slots, bps)) / sqrt(2 * esn0_for_ber(0.08))
-    elif kind == "lean80":
-        x = np.abs(np.cos(2 * np.pi * rng.random((slots, bps)))) * np.where(rng.random((slots, bps)) < 0.8, -1, 1)
+    if kind == "speech":
+        framing.PN = rng.integers(0, 2, 4096).astype(np.uint8)
+        with np.load(os.path.join(HERE, "unmarked_speech.npz")) as f:
+            clips = np.split(f["llr"].astype(int), np.cumsum(f["lengths"])[:-1])
+        q = clips[seed[1] % len(clips)]
+        hear = q.any(1)
     else:
-        x = np.full((slots, bps), -3.0)
-    q = np.clip(np.round(32 * x), -127, 127).astype(int)
-    q[q == 0] = 1
-    d = StreamDecoder(cfg)
-    seen = []
+        hear = runs(rng, 4000, 0.5)
+        x = {"noise": lambda n: rng.normal(size=n), "zeros": lambda n: np.full(n, -3.0),
+             "lean80": lambda n: np.abs(np.cos(2 * np.pi * rng.random(n))) * np.where(rng.random(n) < 0.8, -1, 1)
+             }[kind]((len(hear), 4))
+        q = np.clip(np.round(32 * x), -127, 127).astype(int)
+        q[q == 0] = 1
+    d, passes = StreamDecoder(cfg), []
     judge = d._judge
-    d._judge = lambda c: (seen.append(c.quality), judge(c))[1]
-    out = d.push(as_slots(q, hear, bps)) + d.flush()
-    return hear.sum() / cfg.voiced_slots(bps), sum(b.crc_ok for b in out), seen
+    d._judge = lambda c: (passes.append(c.margin), judge(c))[1]
+    out = d.push(as_slots(q, hear, 4)) + d.flush()
+    return hear.sum() / cfg.voiced_slots(4), sum(b.crc_ok for b in out), passes
 
 
-def unmarked(pool, cfg, kind, blocks, bps=4, seed=9, slots=6000):
-    n = int(np.ceil(blocks / (0.5 * slots / cfg.voiced_slots(bps))))
-    r = pool.map(run_unmarked, [(cfg, bps, kind, slots, [seed, i]) for i in range(n)], chunksize=4)
+def unmarked(pool, cfg, kind, blocks, seed=9):
+    each = (375 * 0.45 if kind == "speech" else 2000) / cfg.voiced_slots(4)
+    r = pool.map(run_unmarked, [(cfg, kind, [seed, i]) for i in range(int(np.ceil(blocks / each)))], chunksize=4)
     tot, false = sum(x[0] for x in r), sum(x[1] for x in r)
-    q = np.concatenate([x[2] for x in r])
     return dict(kind=kind, block_times=int(tot), false_blocks=int(false), rate=float(false / tot),
-                upper95=float(poisson_upper(false) / tot), crc_passes=len(q),
-                q_top=[round(float(v), 3) for v in np.sort(q)[::-1][:3]]), q
+                upper95=float(poisson_upper(false) / tot), crc_passes=sum(len(x[2]) for x in r),
+                clearest=round(float(max(max(x[2], default=0) for x in r)), 3))
 
 
 def poisson_upper(k):
@@ -258,16 +260,47 @@ def bench_lookahead(pool):
                 yield dict(payload_bits=8 * nbytes, crc=crc_bits, rate=name, **r)
 
 
-def bench_false(pool, blocks=100_000):
+def bench_false(pool, blocks=32_000):
     """False blocks on input that carries nothing."""
-    plan = [("1/2", k, blocks if k == "speech" else blocks // 5 * 2) for k in UNMARKED]
-    for name, kind, n in plan + [("1/3", "speech", blocks // 5 * 2), ("1/4", "speech", blocks // 5)]:
-        r, _ = unmarked(pool, FecConfig(rate=RATES[name]), kind, n)
-        yield dict(code=name, **r)
+    for name, kind, n in (("1/2", "speech", blocks), ("1/2", "lean80", blocks), ("1/2", "noise", blocks),
+                          ("1/2", "zeros", blocks // 4), ("1/3", "speech", blocks), ("1/4", "speech", blocks)):
+        yield dict(code=name, **unmarked(pool, FecConfig(rate=RATES[name]), kind, n))
+
+
+def run_code(args):
+    """Block error rate of the code alone, its place known: n coded bits a block, the mother code's
+    bits sent over and over when n is more than there are."""
+    n_info, n, esn0, blocks, seed = args
+    rng = np.random.default_rng(seed)
+    info = rng.integers(0, 2, (blocks, n_info)).astype(np.uint8)
+    sent = np.stack([framing.block_bits(u, n) for u in info])
+    y = 2.0 * sent - 1 + rng.normal(size=sent.shape) / sqrt(2 * esn0)
+    return float((conv.viterbi(framing.gather(y, n_info)) != info).any(1).mean())
+
+
+def bench_low(pool, blocks=4000):
+    """Very low code rates, for a channel that offers many weak bits (SPEC.md section 7, layout
+    version 2): the share of a perfect code's payload this one delivers, by payload size."""
+    for info_per_bit in (0.05, 0.10, 0.30):
+        lo, hi = 1e-3, 10.0
+        for _ in range(40):
+            es = sqrt(lo * hi)
+            lo, hi = (es, hi) if capacity(es) < info_per_bit else (lo, es)
+        for payload, crc_bits in ((8, 8), (16, 8), (16, 12), (24, 12), (32, 12), (64, 12), (64, 16)):
+            shares = (0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7)       # payload + CRC over capacity
+            n_info = payload + crc_bits
+            ns = [round(n_info / (q * info_per_bit)) for q in shares]
+            err = pool.map(run_code, [(n_info, n, es, blocks, [7, i]) for i, n in enumerate(ns)], chunksize=1)
+            net = [payload * (1 - e) / (n * info_per_bit) for e, n in zip(err, ns)]
+            best = int(np.argmax(net))
+            safe = max((i for i, e in enumerate(err) if e <= 0.05), default=0)
+            yield dict(info_per_bit=info_per_bit, raw_ber=round(raw_ber(es), 3), payload_bits=payload, crc=crc_bits,
+                       share_at_5pct_loss=round(net[safe], 3), bler=round(err[safe], 3), coded_bits=ns[safe],
+                       best_share=round(net[best], 3), best_bler=round(err[best], 3))
 
 
 WHAT = {"gate": bench_gate, "table": bench_table,
-        "lookahead": bench_lookahead, "false": bench_false}
+        "lookahead": bench_lookahead, "low": bench_low, "false": bench_false}
 
 
 def main():
