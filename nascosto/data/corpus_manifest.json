@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "sample_rate_hz": 16000,
+  "clips": [
+    {
+      "id": "female_libri198",
+      "gender": "F",
+      "path": "../../docs/samples/v38/female_libri198_14s__original16.flac"
+    },
+    {
+      "id": "libri_2428_m",
+      "gender": "M",
+      "path": "../../docs/samples/v38/librispeech_2428_m__original16.flac"
+    },
+    {
+      "id": "libri_251_m",
+      "gender": "M",
+      "path": "../../docs/samples/v38/librispeech_251_m__original16.flac"
+    },
+    {
+      "id": "libri_3081_f",
+      "gender": "F",
+      "path": "../../docs/samples/v38/librispeech_3081_f__original16.flac"
+    },
+    {
+      "id": "libri_3536_f",
+      "gender": "F",
+      "path": "../../docs/samples/v38/librispeech_3536_f__original16.flac"
+    },
+    {
+      "id": "libri_6313_f",
+      "gender": "F",
+      "path": "../../docs/samples/v38/librispeech_6313_f__original16.flac"
+    },
+    {
+      "id": "libri_652_m",
+      "gender": "M",
+      "path": "../../docs/samples/v38/librispeech_652_m__original16.flac"
+    },
+    {
+      "id": "libri_777_m",
+      "gender": "M",
+      "path": "../../docs/samples/v38/librispeech_777_m__original16.flac"
+    }
+  ]
+}
