@@ -125,6 +125,40 @@ is how far the envelope of each ear-wide band is moved at 4 to 40 Hz.
   almost a half.
 - "Own pitch" is without tuning error or filters, as in the second table of this file.
 
+## Against pull request 226
+
+Jeff found the 32 ms versions with nothing marked below 600 Hz reasonable and asked how they compare
+with pull request 226 (`dqpsk_split`, 600 to 2700 Hz, with a +6 dB per octave treble lift). Both mark the
+same harmonics with 2 bits per 32 ms. They differ in what a harmonic is read against: 226 uses
+**itself one slot ago**, this file's version **the harmonic below it in the same slot**.
+
+Told the pitch, timing and tuning, white noise only (`tremolo.py`), bit/s at 0 / 3 / 6 dB:
+
+| | As spoken | With 226's treble lift | PESQ drop, with lift |
+|---|---|---|---|
+| 226, read slot against slot | 28 / 37 / 48 | 35 / 46 / 59 | 0.36 |
+| 32 ms, nothing below 600 Hz, absolute phase | 58 / 76 / 95 | 74 / 93 / 113 | 0.49 |
+
+226's own table says 29 / 39 / 50 with the lift. Ours is a little kinder to it; the reader differs.
+
+Receiver finds everything itself, crystal filter at both ends, 20 Hz off tune (`onair.py`, the same
+marked audio read both ways, two references at 600 Hz and up):
+
+| | Clean tracker | Clean tracker, lift | 226's tracker | 226's tracker, lift | The last, with mild fading |
+|---|---|---|---|---|---|
+| Against the harmonic below | 13 / 20 / 28 | 17 / 24 / 32 | 12 / 19 / 31 | 17 / 23 / 34 | 7 / 12 / 16 |
+| Against itself a slot ago (226's way) | 6 / 9 / 13 | 8 / 11 / 18 | 5 / 10 / 14 | 7 / 11 / 18 | 5 / 8 / 9 |
+
+- **The treble lift is worth keeping:** 3 to 5 bit/s at 0 to 6 dB for the version read against the harmonic below.
+- **226's pitch tracker made no clear difference here**, though it finds more of the voice.
+- 226 has no reader that finds the pitch itself. A first one for its exact layout, with its unmarked lows as
+  references (`pr226.py`), gets 4 / 6 / 10 with the lift, so the 8 / 11 / 18 above is the kinder figure for
+  it. A better reader could raise either form.
+- Mild fading is one run with one seed (`watterson_good`).
+
+`PRE=1`, `TRACKER=noisy` and `pr226.py` need `render_examples.py` and `noisy_pitch.py` from 226.
+Settings: `SCHEMES=3b LOW=600 PLOW=600`, and `DQ=600` for 226 in `tremolo.py`.
+
 ## What idea 3b would change
 
 | Where | Change |

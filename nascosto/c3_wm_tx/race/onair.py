@@ -27,7 +27,7 @@ from .race import Clip, information
 
 SNRS = tuple(int(v) for v in os.environ.get("SNRS", "0,3,6").split(","))
 FS, SL = dsp.FS8, dsp.SLOT8
-LO, HI, PILOT_LO = 300.0, 2700.0, 450.0
+LO, HI, PILOT_LO = float(os.environ.get("LOW","300")), 2700.0, float(os.environ.get("PLOW","450"))
 BINS = np.linspace(LO, HI, 13)
 LEARN = int(os.environ.get("LEARN", "0"))              # rounds of learning the channel from the data
 KEEP = float(os.environ.get("KEEP", "0.05"))       # how hard a bin holds on to its last phase
@@ -99,8 +99,12 @@ def find_tuning(ya):
 
 
 def track(y8):
-    t = pitch.PitchTracker(300.0, 2700.0)
-    t.unvoiced = 0.25
+    if os.environ.get("TRACKER") == "noisy":
+        from ..noisy_pitch import NoisyPitchTracker
+        t = NoisyPitchTracker(300.0, 2700.0)
+    else:
+        t = pitch.PitchTracker(300.0, 2700.0)
+        t.unvoiced = 0.25
     t.push(np.concatenate([y8, np.zeros(800)]))
     t.flush()
     return np.array([f if v else 0.0 for f, v in t.decided()])
@@ -437,6 +441,9 @@ def read_layout1(y, sigma, n_bits=4):
 def job(a):
     path, scheme, cfo, fading = a
     x = load(path)
+    if os.environ.get("PRE"):
+        from .render_examples import dx_preemph
+        x = dx_preemph(x)
     n = len(x) // SLOT
     m = {"3b": 4, "3": 2}.get(scheme)
     if m:

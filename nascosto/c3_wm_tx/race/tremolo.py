@@ -226,9 +226,44 @@ def read_blind(y, sigma, chip=32, move=0, pulse=False, m=4, low=300.0, hi=2700.0
     return out
 
 
+LAST = {}
+
+
+def theirs(c, rng, split):
+    """PR 226 dqpsk_split, copied, with a reader told the pitch phase: slot against slot before."""
+    target = np.full((KMAX + 1, c.n), np.nan); now = np.angle(c.mid(c.z))
+    steps = np.array([-3, -1, 1, 3]) * np.pi / 4; prev = np.full(KMAX + 1, np.nan); syms = []
+    for j in range(c.n):
+        if not c.f0[j]:
+            prev[:] = np.nan; continue
+        for k in c.ks(j, split, 2700.0):
+            if np.isnan(prev[k]): target[k, j] = now[k, j]
+            else:
+                q = int(rng.integers(0, 4)); target[k, j] = prev[k] + steps[q]; syms.append((k, j, q))
+            prev[k] = target[k, j]
+    LAST.clear(); LAST.update({(int(j), int(k)): q for k, j, q in syms})
+
+    def read(r, sg):
+        z = c.mid(c.harmonics(r)); s, d = [], []
+        for k, j, q in syms:
+            v = z[k, j] * np.conj(z[k, j - 1]) / sg ** 2
+            s += [v.real, v.imag]; d += [int(q in (1, 2)), int(q in (2, 3))]
+        return np.array(s), np.array(d)
+    return c.turn(target), read
+
+
+def theirs_plan(c, rng, split):
+    y, _ = theirs(c, rng, split)
+    return y, LAST
+
+
 def blind_job(a):
     name, path = a
-    x = load(path); c = Clip(x)
+    x = load(path)
+    if os.environ.get("PRE"):
+        from .render_examples import dx_preemph
+        x = dx_preemph(x)
+    c = Clip(x)
     v = dict(VERSIONS[name]); m = v.get("m", 4)
     y, plan, _ = make(c, np.random.default_rng(1), pilots=2, **v)
     ys = ssb(y); res = {}
@@ -320,11 +355,17 @@ def off_pitch(c, y):
 
 def run(a):
     name, path = a
-    x = load(path); c = Clip(x)
+    x = load(path)
+    if os.environ.get("PRE"):
+        from .render_examples import dx_preemph
+        x = dx_preemph(x)
+    c = Clip(x)
     v = dict(VERSIONS[name]); m = v.get("m", 4)
     y, plan, pattern = make(c, np.random.default_rng(1), **v)
     from pesq import pesq
     from pystoi import stoi
+    if os.environ.get("DQ"):
+        y, dq = theirs(c, np.random.default_rng(1), float(os.environ["DQ"]))
     q = dict(pesq=4.549 - pesq(16000, x.astype("f4"), y.astype("f4"), "nb"), stoi=1 - stoi(x, y, 16000),
              papr=papr_db(y) - papr_db(x))
     q["slow"], q["fast"] = flutter(c, y)
@@ -334,6 +375,8 @@ def run(a):
     got = {}
     for snr in SNRS:
         sg = np.sqrt(np.mean(ys ** 2) / 10 ** (snr / 10) * 8000 / 2400)
+        if os.environ.get("DQ"):
+            got[snr] = dq(ys + ssb(sg * np.random.default_rng(99).standard_normal(len(y))), sg); continue
         got[snr] = genie(c, ys + ssb(sg * np.random.default_rng(99).standard_normal(len(y))), sg, plan, pattern, m)
     return q, got, len(x) / 16000
 
