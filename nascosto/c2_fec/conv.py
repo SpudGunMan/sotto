@@ -25,8 +25,6 @@ NS = 1 << (K - 1)
 _REG = np.arange(2 * NS)                    # register = (state << 1) | newest bit
 _OUT = np.array([[bin(r & g).count("1") & 1 for r in _REG] for g in G], np.uint8)   # (M, 2 NS)
 _SGN = (2.0 * _OUT - 1.0).astype(np.float32)            # +1 where the coded bit is 1 (LLR > 0: bit 1)
-_FROM = np.arange(NS) >> 1                              # older half of the predecessors
-_POW = (1 << np.arange(K - 1)).astype(np.int64)
 
 
 def encode(info: np.ndarray) -> np.ndarray:
@@ -39,39 +37,33 @@ def encode(info: np.ndarray) -> np.ndarray:
     return out
 
 
-def _acs(llr, pm, keep):
-    """One trip round the block. keep: also return the decisions (n, batch, NS)."""
-    n, dec = llr.shape[1], None
-    if keep:
-        dec = np.empty((n, len(llr), NS), bool)
-    for t in range(n):
-        bm = llr[:, t] @ _SGN                                       # (batch, 2 NS)
-        lo = pm[:, _FROM] + bm[:, :NS]
-        hi = pm[:, _FROM + NS // 2] + bm[:, NS:]
-        if keep:
-            np.greater(hi, lo, out=dec[t])
-        pm = np.maximum(lo, hi)
-        pm -= pm.max(1, keepdims=True)
-    return pm, dec
-
-
 def viterbi(llr: np.ndarray, rounds: int = 2) -> np.ndarray:
     """llr: (batch, n, M) soft values, > 0 favours 1, 0 = not heard. Returns (batch, n) bits."""
     llr = np.asarray(llr, np.float32)
     batch, n, _ = llr.shape
+    metric = (llr.reshape(-1, M) @ _SGN).reshape(batch, n, 2 * NS).transpose(1, 0, 2)
+    half, rows = NS // 2, np.arange(batch)
     pm = np.zeros((batch, NS), np.float32)
-    for _ in range(rounds - 1):
-        pm, _ = _acs(llr, pm, False)
-    start = pm
-    end, dec = _acs(llr, start, True)
-    # walk back from every final state at once, to know which paths bite their tails
-    rows = np.arange(batch)[:, None]
-    state = np.broadcast_to(np.arange(NS), (batch, NS)).copy()
-    bits = np.empty((batch, NS, n), np.uint8)
+    for r in range(rounds):
+        final = r == rounds - 1
+        if final:
+            start = pm - pm.max(1, keepdims=True)
+            pm = start
+            decisions = np.empty((n, batch, NS), bool)
+            origin = np.broadcast_to(np.arange(NS, dtype=np.uint8), (batch, NS))    # where each path began
+        for t in range(n):
+            older = np.repeat(pm, 2, 1)                 # state s comes from s >> 1 or that plus half
+            lo, hi = older[:, :NS] + metric[t][:, :NS], older[:, NS:] + metric[t][:, NS:]
+            pm = np.maximum(lo, hi)
+            if final:
+                d = np.greater(hi, lo, out=decisions[t])
+                o = np.repeat(origin, 2, 1)
+                origin = np.where(d, o[:, NS:], o[:, :NS])
+    gain = pm - np.take_along_axis(start, origin.astype(np.int64), 1)       # what this round added
+    bites = origin == np.arange(NS)                                         # began where it ends
+    state = (gain + 1e4 * bites).argmax(1)
+    bits = np.empty((batch, n), np.uint8)
     for t in range(n - 1, -1, -1):
-        bits[:, :, t] = state & 1
-        state = (state >> 1) | (dec[t][rows, state] * (NS // 2))
-    gain = end - start[rows, state]         # the metric this round added
-    bites = state == np.arange(NS)
-    best = np.where(bites, gain, gain - 1e9).argmax(1)
-    return bits[np.arange(batch), best]
+        bits[:, t] = state & 1
+        state = (state >> 1) | (decisions[t][rows, state] * half)
+    return bits
