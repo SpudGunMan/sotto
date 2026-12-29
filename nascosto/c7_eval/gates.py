@@ -1,5 +1,8 @@
 """M1-M4 milestone gates (SPEC.md section 5) checked against a C7 report. SPDX-License-Identifier: MIT
 
+Only the human corpus (data/corpus_manifest.json) counts: synthesized phrases have cleaner pitch and
+phase than real voices and could flatter the watermark link, so they are reported apart.
+
 Each gate is "pass", "fail" or "skipped" (the report lacks the data, e.g. no ASR for WER, or no
 receiver yet), with the measured values and the reason. Gates average over the corpus.
 """
@@ -39,8 +42,11 @@ def _mean(vals):
 
 
 def _pts(report, **match):
+    """Points of the human corpus that match every predicate (synthesized clips never count)."""
     out = []
     for p in report["points"]:
+        if p.get("set", "human") != "human":
+            continue
         ch = {**p["channel"], "condition": p["condition"]}
         if all(m(ch) for m in match.values()):
             out.append(p)

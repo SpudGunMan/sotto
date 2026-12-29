@@ -19,6 +19,7 @@ Writes `report.json` (deterministic: no timestamps, sorted keys, floats rounded 
 | `gates.py` | M1-M4 checks from SPEC.md section 5: each gate is pass, fail or skipped (no data) |
 | `asr.py` | `none`, `whisper:<model>`, `faster-whisper:<model>` backends for WER |
 | `report_html.py` | the static listening page |
+| `make_synth_set.py` | rebuilds `data/synth/` (needs flite, espeak-ng and `c/tts/stts_cli`) |
 
 ## Choices worth knowing
 
@@ -28,9 +29,15 @@ Writes `report.json` (deterministic: no timestamps, sorted keys, floats rounded 
 * **Alignment** uses speech-band envelopes, not waveforms: a 50 Hz SSB offset decorrelates
   waveforms and pulls a waveform cross-correlation to a wrong lag (STOI fell from 0.87 to
   0.46 on one clip that way).
-* **WER reference**: the corpus manifest has no transcripts, so WER is measured against the
-  same ASR's transcript of the clean original unless `ref_text` is given. That makes WER(clean)
-  zero by definition; the M1 delta is `wer_marked - 0`.
+* **WER reference**: the LibriSpeech text in `data/transcripts.json` (only the words inside each
+  12 s cut; the last word was placed by alignment and checked on the waveform) and each
+  synthesized phrase's own text. `female_libri198` (train-clean-100) has no text in hand yet,
+  so it falls back to the ASR transcript of its clean audio. The M1 delta is
+  `wer_marked - wer(clean)`.
+* **Synthesized phrases** (`data/synth/`, `--corpus synth`, sweep `synth`): 16 ham and Harvard
+  phrases x SottoTTS, Flite kal16/slt and eSpeak NG. Reported under `by_set` per voice and
+  never in the gates. `synth_oracle_events` gives the SottoTTS clips' exact phoneme events, for
+  `Pipeline(oracle_events=...)`. Judge C6 on the non-SottoTTS voices, since C6 speaks SottoTTS.
 * **M1 deltas**: delta_stoi = 1 - STOI(ref, marked); delta_pesq = PESQ(ref, ref) - PESQ(ref, marked);
   PAPR is on the analytic envelope (what sets SSB PEP).
 * **Net SNR gain** = SNR where raw SSB reaches the target minus SNR where boosted does

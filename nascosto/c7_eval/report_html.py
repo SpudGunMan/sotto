@@ -146,8 +146,9 @@ def _chart(cur: dict, metric: str, title: str, lo: float, hi: float, ticks) -> s
         out.append(f'<text x="{w - mr + 8}" y="{y + 4:.1f}" style="fill:var(--text-primary)">'
                    f'{html.escape(label)}</text>')
     out.append("</svg>")
-    out.append('<div class="legend">' + "".join(
-        f'<span style="--c:{c}">{html.escape(lab)}</span>' for lab, c, _ in series) + "</div>")
+    if len(series) > 1:
+        out.append('<div class="legend">' + "".join(
+            f'<span style="--c:{c}">{html.escape(lab)}</span>' for lab, c, _ in series) + "</div>")
     out.append(f"<div class=\"sub\">{html.escape(title)}</div></div>")
     return "".join(out)
 
@@ -189,9 +190,11 @@ def render_html(report: dict) -> str:
                      f"<td style=\"text-align:left\">{vals}</td>"
                      f"<td style=\"text-align:left\">{html.escape('; '.join(g['notes']))}</td></tr>")
     parts.append("</table>")
-    parts.append("<h2>Net SNR gain over raw SSB</h2><table><tr><th>Condition</th><th>Target</th>"
-                 "<th>Raw SSB (dB)</th><th>Boosted (dB)</th><th>Gain (dB)</th></tr>")
-    for cond, g in report["snr_gain"].items():
+    gain_rows = [(c, g) for c, g in report["snr_gain"].items() if g]
+    if gain_rows:
+        parts.append("<h2>Net SNR gain over raw SSB</h2><table><tr><th>Condition</th>"
+                     "<th>Target</th><th>Raw SSB (dB)</th><th>Boosted (dB)</th><th>Gain (dB)</th></tr>")
+    for cond, g in gain_rows:
         for key, ent in g.items():
             raw = ent["raw"]
             bo = ent.get("boosted", {})
@@ -201,14 +204,26 @@ def render_html(report: dict) -> str:
                          f"<td>{_f(raw.get('snr_db'), 1)} {html.escape(raw['bound'])}</td>"
                          f"<td>{_f(bo.get('snr_db'), 1)} {html.escape(bo.get('bound', ''))}</td>"
                          f"<td>{_f(gain, 1)}{bound}</td></tr>")
-    parts.append("</table>")
-    parts.append("<h2>Curves</h2>")
-    for cond, cur in report["curves"].items():
-        parts.append(f"<h3>{html.escape(cond)}</h3><div class=\"charts\">")
-        for metric, title, lo, hi, ticks in CHARTS:
-            parts.append(_chart(cur, metric, title, lo, hi, ticks))
-        parts.append("</div><details><summary>Table view</summary>" + _curve_table(cur) +
-                     "</details>")
+    if gain_rows:
+        parts.append("</table>")
+    def curves_block(curves, prefix=""):
+        for cond, cur in curves.items():
+            parts.append(f"<h3>{html.escape(prefix + cond)}</h3><div class=\"charts\">")
+            for metric, title, lo, hi, ticks in CHARTS:
+                parts.append(_chart(cur, metric, title, lo, hi, ticks))
+            parts.append("</div><details><summary>Table view</summary>" + _curve_table(cur) +
+                         "</details>")
+
+    if report["curves"]:
+        parts.append("<h2>Curves: human corpus</h2>")
+        curves_block(report["curves"])
+    by_set = report.get("by_set") or {}
+    if by_set:
+        parts.append("<h2>Synthesized phrases</h2><div class=\"sub\">Scored apart from the "
+                     "human corpus and never counted in the gates. SottoTTS (stts_sweet) is the "
+                     "synthesizer C6 speaks with, so judge C6 on the other voices.</div>")
+        for g, ent in by_set.items():
+            curves_block(ent["curves"], prefix=f"{g} · ")
     if report["listening"]:
         parts.append("<h2>Listen</h2><table><tr><th>Clip</th><th>Condition</th><th>SNR</th>"
                      "<th>Signals</th></tr>")

@@ -58,6 +58,13 @@ REPORT_FORMAT = 1
 PAYLOAD_BPS = 48
 NASCOSTO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 MANIFEST = os.path.join(NASCOSTO_ROOT, "data", "corpus_manifest.json")
+TRANSCRIPTS = os.path.join(NASCOSTO_ROOT, "data", "transcripts.json")
+SYNTH_MANIFEST = os.path.join(NASCOSTO_ROOT, "data", "synth", "manifest.json")
+CORPUS_SETS = (
+    "human",
+    "synth",
+    "all",
+)
 FLOAT_DIGITS = 5
 CLEAN = 100.0
 
@@ -76,6 +83,7 @@ class SweepSpec:
     max_clips: int | None = None
     max_seconds: float | None = None
     listen_snrs: tuple[float, ...] = ()
+    corpus: str = "human"              # "human" (gates), "synth" or "all"
 
 
 _SNR_GRID = (
@@ -134,6 +142,17 @@ SWEEPS = {
             6.0,
         ),
     ),
+    "synth": SweepSpec(
+        name="synth",
+        snrs=_SNR_GRID,
+        cfos=(
+            50.0,
+        ),
+        listen_snrs=(
+            0.0,
+        ),
+        corpus="synth",
+    ),
     "m4": SweepSpec(
         name="m4",
         snrs=_SNR_GRID,
@@ -158,8 +177,68 @@ def condition_key(filter_preset: str, fading: str, cfo_hz: float) -> str:
 
 # ---------------------------------------------------------------- corpus
 
-def load_corpus(manifest_path: str = MANIFEST, max_clips: int | None = None,
-                max_seconds: float | None = None) -> list[tuple[str, np.ndarray]]:
+def _manifests(corpus: str) -> list[str]:
+    if corpus not in CORPUS_SETS:
+        raise ValueError(f"corpus must be one of {CORPUS_SETS}: {corpus!r}")
+    return {"human": [MANIFEST], "synth": [SYNTH_MANIFEST], "all": [MANIFEST, SYNTH_MANIFEST]}[corpus]
+
+
+def load_corpus(manifest_path: str | None = None, max_clips: int | None = None,
+                max_seconds: float | None = None,
+                corpus: str = "human") -> list[tuple[str, np.ndarray]]:
+    """[(clip_id, float32 PCM at 16 kHz)]. corpus picks the human clips (data/corpus_manifest.json),
+    the synthesized phrases (data/synth/manifest.json) or both; max_clips applies per manifest."""
+    if manifest_path is not None:
+        return _load_one(manifest_path, max_clips, max_seconds)
+    out = []
+    for m in _manifests(corpus):
+        out += _load_one(m, max_clips, max_seconds)
+    return out
+
+
+def load_texts() -> dict[str, str]:
+    """Reference text per clip id: LibriSpeech transcripts (data/transcripts.json, words inside
+    the 12 s cut) and the synthesized phrases' text. Clips without known text are left out."""
+    out = {}
+    if os.path.isfile(TRANSCRIPTS):
+        with open(TRANSCRIPTS) as f:
+            for cid, c in json.load(f)["clips"].items():
+                if c.get("text"):
+                    out[cid] = c["text"]
+    if os.path.isfile(SYNTH_MANIFEST):
+        with open(SYNTH_MANIFEST) as f:
+            for c in json.load(f)["clips"]:
+                out[c["id"]] = c["text"]
+    return out
+
+
+def clip_sets() -> dict[str, str]:
+    """clip id -> "human" or "synth"."""
+    out = {}
+    for path, name in ((MANIFEST, "human"), (SYNTH_MANIFEST, "synth")):
+        if os.path.isfile(path):
+            with open(path) as f:
+                man = json.load(f)
+            for c in man["clips"]:
+                out[c["id"]] = name if name == "human" else f"synth:{c['voice']}"
+    return out
+
+
+def synth_oracle_events(clip_id: str, pcm: np.ndarray | None = None,
+                        sr: int = SAMPLE_RATE_HZ) -> list[PhonemeEvent] | None:
+    """Exact phoneme events of a SottoTTS-rendered phrase (None for any other clip).
+
+    Fits Pipeline.oracle_events. The events come from the model's own frame counts."""
+    if not os.path.isfile(SYNTH_MANIFEST):
+        return None
+    with open(SYNTH_MANIFEST) as f:
+        for c in json.load(f)["clips"]:
+            if c["id"] == clip_id and "events" in c:
+                return [PhonemeEvent(ph_id=i, start_ms=s, dur_ms=d) for i, s, d in c["events"]]
+    return None
+
+
+def _load_one(manifest_path, max_clips, max_seconds):
     import soundfile as sf
 
     with open(manifest_path) as f:
@@ -375,13 +454,17 @@ def run(spec: SweepSpec, pipe: Pipeline | None = None,
         corpus: Sequence[tuple[str, np.ndarray]] | None = None,
         evaluator: SpeechQualityEvaluator | None = None, out_dir: str | None = None,
         write_audio: bool = True, listen_clips: int = 2,
-        progress: Callable[[str], None] | None = None) -> dict:
+        progress: Callable[[str], None] | None = None,
+        ref_texts: dict[str, str] | None = None) -> dict:
     """Run the sweep and return the report (also written to out_dir when given)."""
     pipe = pipe or Pipeline()
     evaluator = evaluator or SpeechQualityEvaluator()
     sr = SAMPLE_RATE_HZ
     if corpus is None:
-        corpus = load_corpus(max_clips=spec.max_clips, max_seconds=spec.max_seconds)
+        corpus = load_corpus(max_clips=spec.max_clips, max_seconds=spec.max_seconds,
+                             corpus=spec.corpus)
+    texts = load_texts() if ref_texts is None else ref_texts
+    sets = clip_sets()
     conds = {}
     for flt in spec.filters:
         for fad in spec.fadings:
@@ -419,13 +502,15 @@ def run(spec: SweepSpec, pipe: Pipeline | None = None,
                             payloads[b.block_idx] = bytes(b.payload)
                     m = evaluator.evaluate(
                         clip_id, ref, raw, tx["marked"], rx["boosted"], cfg, sr,
+                        ref_text=texts.get(clip_id),
                         tx_slots=tx["slots"], rx_slots=rx["slots"], blocks=rx["blocks"],
                         n_blocks_sent=n_sent, tx_payloads=payloads, cues=rx["cues"],
                         ref_events=tx["ref_events"], tx_events=tx["events"]
                         if pipe.frontend is not None else None)
                     md = m.to_dict()
                     md.pop("channel")
-                    pt = {"clip_id": clip_id, "condition": cond, "seed_index": seed,
+                    pt = {"clip_id": clip_id, "set": sets.get(clip_id, "human"),
+                          "condition": cond, "seed_index": seed,
                           "channel": asdict(cfg), "metrics": md, "errors": errors}
                     if tx["marked"] is not None:
                         r, y, _ = M.align(ref, legacy, int(0.05 * sr), sr)
@@ -453,8 +538,18 @@ def run(spec: SweepSpec, pipe: Pipeline | None = None,
                 "rate": (far_false / far_trials) if far_trials else None},
         "listening": listening,
     }
-    report["curves"] = _curves(points, conds)
+    human = [p for p in points if p["set"] == "human"]
+    report["curves"] = _curves(human, conds) if human else {}
     report["snr_gain"] = _gains(report["curves"])
+    groups: dict[str, list[dict]] = {}
+    for p in points:
+        if p["set"] != "human":
+            groups.setdefault("synth", []).append(p)
+            groups.setdefault(p["set"], []).append(p)
+    report["by_set"] = {}
+    for g in sorted(groups):
+        cur = _curves(groups[g], conds)
+        report["by_set"][g] = {"n_points": len(groups[g]), "curves": cur, "snr_gain": _gains(cur)}
     report["gates"] = check_gates(report)
     report["n_errors"] = sum(len(p["errors"]) for p in points)
     if out_dir:

@@ -555,3 +555,66 @@ def test_c7_cli_smoke_on_real_corpus(tmp_path):
     rep = json.load(open(os.path.join(out, "report.json")))
     assert rep["clips"] == ["female_libri198"]
     assert rep["sweep"]["max_seconds"] == 2.0
+
+
+# ---------------------------------------------------------------- transcripts and synthesized set
+
+from nascosto.c7_eval import clip_sets, load_corpus, load_texts, synth_oracle_events  # noqa: E402
+from nascosto.c7_eval.runner import SYNTH_MANIFEST, TRANSCRIPTS  # noqa: E402
+
+
+def test_c7_transcripts_cover_the_corpus(corpus_manifest):
+    tr = json.load(open(TRANSCRIPTS))["clips"]
+    ids = {c["id"] for c in corpus_manifest["clips"]}
+    assert set(tr) == ids                        # one entry per clip, manifest untouched
+    known = {k: v for k, v in tr.items() if v["text"]}
+    assert len(known) == 7
+    for k, v in known.items():
+        assert v["full_text"].startswith(v["text"])
+        assert (v["text"] + " " + v["text_after_cut"]).strip() == v["full_text"]
+        assert v["text"] == v["text"].upper()
+    texts = load_texts()
+    assert texts["libri_777_m"].endswith("FOR A LAST STAB")
+    assert "female_libri198" not in texts        # no public text in hand: ASR fallback
+
+
+def test_c7_synth_set_files_and_oracle_events():
+    pytest.importorskip("soundfile")
+    import soundfile as sf
+    man = json.load(open(SYNTH_MANIFEST))
+    base = os.path.dirname(SYNTH_MANIFEST)
+    assert len(man["clips"]) == 64
+    voices = {c["voice"] for c in man["clips"]}
+    assert voices == {"stts_sweet", "flite_kal16", "flite_slt", "espeak_en_us"}
+    for c in man["clips"]:
+        info = sf.info(os.path.join(base, c["path"]))
+        assert info.samplerate == man["sample_rate_hz"] and 1.5 < info.duration < 10.0
+        if c["voice"] == "stts_sweet":
+            ev = synth_oracle_events(c["id"])
+            assert ev and all(e.validate() is None for e in ev)
+            assert ev[-1].start_ms + ev[-1].dur_ms <= info.duration * 1000 + 1
+        else:
+            assert synth_oracle_events(c["id"]) is None
+    assert "Alpha Golf Seven Echo Whiskey" in man["clips"][0]["text"]   # NATO callsign
+    sets = clip_sets()
+    assert sets["libri_251_m"] == "human" and sets["synth_cq_flite_slt"] == "synth:flite_slt"
+    pcm = load_corpus(corpus="synth", max_clips=1)
+    assert len(pcm) == 1 and pcm[0][1].dtype == np.float32
+
+
+def test_c7_synth_points_stay_out_of_gates():
+    pytest.importorskip("pystoi")
+    pytest.importorskip("soundfile")
+    corpus = load_corpus(corpus="all", max_clips=1, max_seconds=2.0)
+    asr_ref = corpus[0][1]
+    rep = run(SweepSpec(name="mixed", snrs=(0.0, 100.0), corpus="all"), corpus=corpus,
+              evaluator=SpeechQualityEvaluator(asr=_FakeAsr(asr_ref)))
+    assert {p["set"] for p in rep["points"]} == {"human", "synth:stts_sweet"}
+    assert set(rep["by_set"]) == {"synth", "synth:stts_sweet"}
+    human = [p for p in rep["points"] if p["set"] == "human"]
+    assert rep["curves"] and all(len(v) == 2 for k, v in next(iter(rep["curves"].values())).items())
+    # the synthesized clip is scored against its own phrase text, not an ASR guess
+    syn = [p for p in rep["points"] if p["set"] != "human"][0]
+    assert syn["metrics"]["extra"]["ref_text_source"] == "given"
+    assert syn["metrics"]["extra"]["ref_text"].startswith("CQ CQ CQ")
+    assert human[0]["metrics"]["extra"]["ref_text_source"] == "asr_of_ref"   # female_libri198
