@@ -206,5 +206,12 @@ DX pre-emphasis alone adds **+44% capacity at 0 dB** (`16 -> 23 bit/s`), and `pr
 | **C6 (`c6_synth/`)** | Support Profile L reconstruction: drive `stts_net` / sinusoidal+hiss synth by fusing consonant-focused tokens with C5's `AnalogCue` voicing, syllable timing, $f_0$, and `rk_db[20]` vowel formants. |
 | **C7 (`c7_eval/`)** | Score transparency of pre-emphasized marked audio against the matched pre-emphasized unmarked reference (as in `RACE.md`), and add Profile L 0–6 dB SNR gain gates against raw SSB. |
 
+### Further Work: Psychoacoustic-Model-Guided Embedding (Phase 2)
+Rather than relying solely on a static frequency cutoff (`600 Hz`), a lightweight Bark/ERB psychoacoustic masking model (as used in Opus/CELT or MPEG-1 Model 2) can guide **perceptual water-filling** at the transmitter:
+- **Simultaneous masking (adaptive phase depth):** Compute per-harmonic Signal-to-Mask Ratio (SMR) per 32 ms slot—attenuate phase excursion on perceptually exposed low/sustained harmonics (preventing FM tremolo) while allocating full $\pi/4$-DQPSK or higher-order/faster symbols to heavily masked high-SNR F2/F3 harmonics.
+- **Masked unvoiced & post-masking transport:** Harvest unvoiced fricatives (`/s,ʃ,f/`) and the 50–100 ms temporal post-masking shadow after loud vowels by injecting a noise-shaped spread-spectrum (DSSS) carrier strictly below the instantaneous masking threshold $M(f, t)$.
+- **Blind-receiver invariant:** Keep the `(slot, harmonic)` bit indexing completely deterministic and use the psychoacoustic model only to modulate continuous embedding strength ($\alpha_k \in [0, 1]$ / DSSS gain $\le M(f, t)$), so a 0 dB noisy receiver never loses framing sync and soft LLRs weight each symbol automatically.
+
+
 
 
