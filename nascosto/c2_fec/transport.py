@@ -20,8 +20,9 @@ from ..contracts import DecodedBlock, WmSlotRx, WmSlotTx
 from . import conv, framing
 from .framing import SEQ_MOD, FecConfig
 
-HEARD = (0.7, 2.0)      # voiced slots heard in a block over those it needs: the range worth trying.
-                        # On clean speech a receiver heard up to 1.5 times what was marked
+MOST_HEARD = 2.0        # voiced slots heard in a block, over those the sender had to fill. On clean
+                        # speech a receiver heard up to 1.5 times what was marked
+WORST_RATE = 0.72       # information bits over coded bits heard: with fewer, a block isn't worth trying
 LOCK_BLOCKS = 5         # blocks' worth of voiced slots a lock outlives without a block
 QUALITY_DROP = 0.15     # an expected block this much less clear than the last is a chance CRC pass
 CHUNK = 256             # rows searched at a time
@@ -120,6 +121,7 @@ class StreamDecoder:
         if not self.bps:                            # Mode A or B: whichever the first voiced slots use
             sizes = [s.n_bits for s in slots if s.n_bits]
             self.bps = max(set(sizes), key=sizes.count) if sizes else 0
+            self.least = self.cfg.n_info / WORST_RATE / max(self.bps, 1)
         self._extend(max(s.slot_idx for s in slots) - self.first_slot + 1 - len(self.llr))
         for s in slots:                             # a slot index never sent is an erasure
             if s.n_bits == self.bps and s.n_bits and s.slot_idx >= self.first_slot:
@@ -172,7 +174,7 @@ class StreamDecoder:
         s, e = (x.ravel() for x in np.broadcast_arrays(after[:, None] - size, after[:, None]))
         s, e = s[s >= 0], e[s >= 0]
         c = self.count
-        ok = (c[e] - c[s] >= HEARD[0] * nv) & (c[e] - c[s] <= HEARD[1] * nv + cfg.step)
+        ok = (c[e] - c[s] >= self.least) & (c[e] - c[s] <= MOST_HEARD * nv + cfg.step)
         ok &= (c[e] > c[e - cfg.step]) & (c[s + cfg.step] > c[s])   # its first and last steps have voicing
         return s[ok], e[ok] - 1
 
@@ -208,7 +210,7 @@ class StreamDecoder:
         if d < nv or d % self.cfg.step or a.flip != b.flip:
             return 0
         k, heard = (b.seq - a.seq) % SEQ_MOD or SEQ_MOD, self.count[b.start] - self.count[a.start]
-        return k if k * HEARD[0] * nv <= heard <= k * (HEARD[1] * nv + self.cfg.step) else 0
+        return k if k * self.least <= heard <= k * (MOST_HEARD * nv + self.cfg.step) else 0
 
     def _judge(self, c):
         if self.last and c.start - self.last[0].start < self.cfg.voiced_slots(self.bps):

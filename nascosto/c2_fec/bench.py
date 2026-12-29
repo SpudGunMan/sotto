@@ -129,19 +129,19 @@ def run_link(args):
     got = {b.block_idx: b for b in fec.decode_slots(rx[:used + 8]) if b.crc_ok}
     sent = {i: msg[i * cfg.block_bytes:(i + 1) * cfg.block_bytes] for i in range(n_blocks)}
     right = [i for i in sent if i in got and got[i].payload == sent[i]]
+    extra = [got[i].payload in sent.values() for i in got if i not in right]
     spans = [got[i].end_slot - got[i].start_slot + 1 for i in right]
-    return dict(esn0=esn0, sent=n_blocks, right=len(right), wrong=len(got) - len(right), slots=used, spans=spans,
-                first=int(0 in right))
+    return dict(esn0=esn0, sent=n_blocks, right=len(right), wrong=extra.count(False), misplaced=extra.count(True), slots=used, spans=spans)
 
 
 def link(pool, cfg, bps, level, share=0.5, mismatch=0.05, lost=0.0, wild=False, blocks=1200, per=40, seed=1):
     jobs = [(cfg, bps, level, per, share, mismatch, lost, wild, [seed, i]) for i in range(-(-blocks // per))]
     r = pool.map(run_link, jobs, chunksize=1)
-    tot = {k: sum(x[k] for x in r) for k in ("sent", "right", "wrong", "slots", "first")}
+    tot = {k: sum(x[k] for x in r) for k in ("sent", "right", "wrong", "misplaced", "slots")}
     spans = np.concatenate([x["spans"] for x in r]) if tot["right"] else np.zeros(1)
     bler = 1 - tot["right"] / tot["sent"]
     return dict(raw_ber=round(raw_ber(np.mean([x["esn0"] for x in r])), 3), bler=round(bler, 4), se=round(sqrt(max(bler * (1 - bler), 1 / tot["sent"]) / tot["sent"]), 4),
-                wrong=tot["wrong"], blocks=tot["sent"],
+                wrong=tot["wrong"], misplaced=tot["misplaced"], blocks=tot["sent"],
                 net_bps=round(8 * cfg.block_bytes * tot["right"] / (tot["slots"] * SLOT_S), 1),
                 block_s=round(float(np.mean(spans)) * SLOT_S, 2),
                 block_s_p95=round(float(np.percentile(spans, 95)) * SLOT_S, 2))
@@ -258,10 +258,10 @@ def bench_lookahead(pool):
 
 def bench_false(pool, blocks=100_000):
     """False blocks on input that carries nothing."""
-    for name in ("1/2", "1/3", "1/4"):
-        for kind in UNMARKED:
-            r, _ = unmarked(pool, FecConfig(rate=RATES[name]), kind, blocks)
-            yield dict(code=name, **r)
+    plan = [("1/2", k, blocks if k == "speech" else blocks // 5 * 2) for k in UNMARKED]
+    for name, kind, n in plan + [("1/3", "speech", blocks // 5 * 2), ("1/4", "speech", blocks // 5)]:
+        r, _ = unmarked(pool, FecConfig(rate=RATES[name]), kind, n)
+        yield dict(code=name, **r)
 
 
 WHAT = {"gate": bench_gate, "table": bench_table,
