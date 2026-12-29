@@ -36,8 +36,14 @@ class FecConfig:
     layout: str = "adaptive"
     fixed_voicing: float = 0.5  # fixed layout: the voiced share its block length allows for
     max_span: int = 256         # slots a block may stretch over; a longer pause starts it again
-    q_single: float = 0.95      # soft agreement at which a lone block is believed
-    q_pair: float = 0.0         # and at which one block of a consistent pair is
+    # how far the receiver trusts a slot: the first and last of a voiced run, and those near the
+    # block's end, where the two ends' counts of voiced slots differ by about end_blur (1 sigma)
+    edge_trust: float = 0.95
+    end_blur: float = 1.5
+    # soft agreement (1 = every value heard fits the decoded block) asked of the mean of two
+    # blocks that vouch for each other, and of a block on its own, above what noise reaches
+    pair_margin: float = 0.05
+    single_margin: float = 0.15
 
     def __post_init__(self):
         if self.layout not in LAYOUTS or self.crc_bits not in CRC_POLY:
@@ -48,6 +54,12 @@ class FecConfig:
     @property
     def n_info(self) -> int:
         return 8 * self.block_bytes + self.crc_bits
+
+    @property
+    def noise_quality(self) -> float:
+        """Median agreement of a block decoded from noise: the lower the rate, the less the code
+        can bend to fit it. Measured 0.84, 0.754 and 0.713 at rates 1/2, 1/3 and 1/4."""
+        return 0.585 + 0.51 * self.rate
 
     def voiced_slots(self, bps: int) -> int:
         """Voiced slots the sender fills per block."""
@@ -129,6 +141,16 @@ def coded_index(n_info: int) -> np.ndarray:
     while gcd(s, n) != 1:
         s += 1
     return np.arange(n) * s % n
+
+
+def trust(soft: np.ndarray, p: np.ndarray, level: float = 5.0) -> np.ndarray:
+    """(batch, slots, bps) soft values -> LLRs that allow for a slot being marked for this block
+    only with probability p (batch, slots). Such a slot can't give more evidence than p does, so
+    one that was misread can't outvote the code. level: LLR of an average soft value; 5 is right
+    for about 8% raw bit errors, and little changes with it."""
+    rms = np.sqrt((soft ** 2).sum((1, 2)) / np.maximum((soft != 0).sum((1, 2)), 1)) + 1e-9
+    t = np.tanh(soft * (level / 2 / rms)[:, None, None]) * p[:, :, None]
+    return (2 * np.arctanh(np.clip(t, -0.99999, 0.99999))).astype(np.float32)
 
 
 def block_bits(info: np.ndarray, n_pos: int) -> np.ndarray:

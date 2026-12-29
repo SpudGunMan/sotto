@@ -5,13 +5,15 @@ decodes every slot that could be a block's first, once enough voiced slots have 
 it, and keeps the ones whose CRC passes. A CRC alone is too weak for that many tries, so a block
 is believed only if
   - it sits where the block after an accepted one should be, with the right number, or
-  - it and another candidate one or two blocks away agree on spacing and number, or
-  - nearly every soft value agrees with it (q_single), for messages of one block.
+  - it and another candidate one or two blocks away agree on spacing and number, and fit what
+    was heard clearly better than noise does, or
+  - nearly every soft value agrees with it, for messages of one block.
 SPDX-License-Identifier: MIT
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import erf, sqrt
 from typing import Sequence
 
 import numpy as np
@@ -22,6 +24,10 @@ from .framing import SEQ_MOD, FecConfig
 
 LOCKED_REACH = 8        # blocks a lock survives without hearing one
 PAIR_REACH = 2          # blocks apart two candidates may be to vouch for each other
+MISSED_START = 3        # how many slots before a heard one a block may start
+SLACK = 4               # voiced slots the two ends may miscount by, plus one per block
+QUALITY_DROP = 0.15     # an expected block this much less clear than the last is a chance CRC pass
+NORMAL = np.array([0.5 * (1 + erf(z / 16 / sqrt(2))) for z in range(-64, 65)])     # P(x < z sigma)
 FLUSH_SHARE = 0.6       # at the end of the input, share of a block's slots worth trying
 
 
@@ -36,6 +42,7 @@ class _Candidate:
     seq: int
     payload: bytes
     quality: float
+    flip: bool          # every bit arrived upside down
 
 
 def _pick(cfg, voiced, bps):
@@ -137,6 +144,7 @@ class StreamDecoder:
             return []
         heard = (self.llr != 0).any(1)
         self.count = np.concatenate([[0], np.cumsum(heard)])        # voiced slots before each row
+        self.edge = np.append(heard & ~(np.append(False, heard[:-1]) & np.append(heard[1:], False)), False)
         v = np.flatnonzero(heard)
         n, nv = len(heard), cfg.voiced_slots(bps)
         s = np.arange(self.next_start, n)
@@ -144,8 +152,9 @@ class StreamDecoder:
             end = s + cfg.fixed_slots(bps) - 1
         else:
             near = heard[s]
-            if cfg.layout == "adaptive":
-                near = near | np.append(heard, False)[s + 1]        # the first slot may itself be missed
+            if cfg.layout == "adaptive":                            # the first slot may itself be missed
+                for d in range(1, MISSED_START + 1):
+                    near = near | np.append(heard, np.zeros(d, bool))[s + d]
             s = s[near]
             last = self.count[s] + nv - 1                           # its place in the list of voiced slots
             end = np.where(last < len(v), v[np.minimum(last, len(v) - 1)] if len(v) else n, n)
@@ -169,28 +178,35 @@ class StreamDecoder:
         """Candidates whose CRC passes among blocks at rows s .. end, in order of completion."""
         if not len(s):
             return []
-        cfg, bps = self.cfg, self.bps
+        cfg, bps, nv = self.cfg, self.bps, self.cfg.voiced_slots(self.bps)
         if cfg.layout == "packed":
-            at = self.count[s][:, None] + np.arange(cfg.voiced_slots(bps))
+            at = self.count[s][:, None] + np.arange(nv)
             rows = np.append(v, len(self.llr))[np.minimum(at, len(v))]
         else:
             rows = s[:, None] + np.arange(int((end - s).max()) + 1)
         rows = np.where(rows <= end[:, None], rows, len(self.llr))  # one past the end: a silent row
-        x = np.concatenate([self.llr, np.zeros((1, 4), np.float32)])[rows, :bps].reshape(len(s), -1)
-        soft = framing.gather(x, cfg.n_info)
+        x = np.concatenate([self.llr, np.zeros((1, 4), np.float32)])[rows, :bps]
+        nth = self.count[np.minimum(rows, len(self.llr))] - self.count[s][:, None]     # voiced slots into the block
+        p = np.where(self.edge[rows], cfg.edge_trust, 1.0)
+        if cfg.layout != "fixed":
+            p = p * NORMAL[np.clip(np.round(16 * (nv - nth - 0.5) / cfg.end_blur) + 64, 0, 128).astype(int)]
+        soft = framing.gather(framing.trust(x, p).reshape(len(s), -1), cfg.n_info)
         info = conv.viterbi(soft)
-        ok, seq, data = framing.unframe(info, cfg)
-        hit = np.flatnonzero(ok)
-        if not len(hit):
-            return []
-        sign = 2.0 * conv.encode(info[hit]) - 1.0
-        q = (soft[hit] * sign).sum((1, 2)) / (np.abs(soft[hit]).sum((1, 2)) + 1e-9)
-        found = [_Candidate(int(s[h]), int(end[h]), int(seq[h]), data[h], float(a)) for h, a in zip(hit, q)]
+        # C5's phase estimate can be 180 degrees out, which turns every bit over. All generators
+        # have odd weight, so the block then decodes to its complement: one more CRC, no more search
+        found = []
+        for flip in (False, True):
+            ok, seq, data = framing.unframe(info ^ np.uint8(flip), cfg)
+            hit = np.flatnonzero(ok)
+            sign = 2.0 * conv.encode(info[hit]) - 1.0
+            q = (soft[hit] * sign).sum((1, 2)) / (np.abs(soft[hit]).sum((1, 2)) + 1e-9)
+            found += [_Candidate(int(s[h]), int(end[h]), int(seq[h]), data[h], float(a), flip)
+                      for h, a in zip(hit, q)]
         return sorted(found, key=lambda c: (c.end, -c.quality))
 
     # ------------------------------------------------------------------------------- judge
     def _distance(self, a, b, reach):
-        """How many blocks b comes after a, if their spacing and numbers fit; else 0."""
+        """How many blocks b comes after a, or 0 if their spacing, numbers or polarity don't fit."""
         if self.cfg.layout == "fixed":
             span = self.cfg.fixed_slots(self.bps)
             k, off, slack = round((b.start - a.start) / span), (b.start - a.start) % span, 0
@@ -198,27 +214,25 @@ class StreamDecoder:
             nv = self.cfg.voiced_slots(self.bps)
             d = int(self.count[b.start] - self.count[a.start])
             k = round(d / nv)
-            off, slack = abs(d - k * nv), 2 + k     # the two ends miscount a few slots per block
-        fits = 1 <= k <= reach and off <= slack and (b.seq - a.seq) % SEQ_MOD == k % SEQ_MOD
+            off, slack = abs(d - k * nv), SLACK + k
+        fits = a.flip == b.flip and 1 <= k <= reach and off <= slack and (b.seq - a.seq) % SEQ_MOD == k % SEQ_MOD
         return k if fits else 0
 
     def _judge(self, c):
+        noise = self.cfg.noise_quality
         if self.last and self.count[c.start] - self.count[self.last[0].start] < 0.8 * self.cfg.voiced_slots(self.bps):
             return []                               # overlaps the block just accepted
         if self.last:
             k = self._distance(self.last[0], c, LOCKED_REACH)
-            if k:
+            if k and c.quality >= max(noise, self.last[0].quality - QUALITY_DROP):
                 return self._accept(c, self.last[1] + k)
-        if c.quality >= self.cfg.q_pair:
-            for p in reversed(self.pending):
-                k = self._distance(p, c, PAIR_REACH)
-                if k:
-                    first = self._accept(p, self._index(p))
-                    return first + self._accept(c, self.last[1] + k)
-        if c.quality >= self.cfg.q_single:
+        for p in reversed(self.pending):
+            k = self._distance(p, c, PAIR_REACH)
+            if k and (p.quality + c.quality) / 2 >= noise + self.cfg.pair_margin:
+                return self._accept(p, self._index(p)) + self._accept(c, self.last[1] + k)
+        if c.quality >= noise + self.cfg.single_margin:
             return self._accept(c, self._index(c))
-        if c.quality >= self.cfg.q_pair:
-            self.pending = [p for p in self.pending if c.start - p.start <= PAIR_REACH * self.cfg.max_span] + [c]
+        self.pending = [p for p in self.pending if c.start - p.start <= PAIR_REACH * self.cfg.max_span] + [c]
         return []
 
     def _index(self, c):
