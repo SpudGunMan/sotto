@@ -40,6 +40,11 @@ One stream, no losses, in bps:
   word errors go from 9 to 25% without them.
 - Merging sound-alikes the receiver could tell apart by voicing (P/B, S/Z, ...) saves under 1 bps:
   the predictor mostly knew already.
+- Merging vowels that the receiver could restore from the formants saves next to nothing either. The
+  symbols go from 37.6 bps to 37.8 with 7 sorts of vowel, 37.8 with 3, and 36.4 with a single one:
+  what a vowel no longer costs, the consonants after it cost more, being harder to guess. C6's word
+  errors rise to 21 to 26% with 6 sorts. So a low-rate profile of 18 to 26 bps (pull request 226)
+  can't be reached by merging vowels and dropping timing (`tools/measure_classes.py`).
 
 ### Lost blocks
 
@@ -61,9 +66,9 @@ about 1.5 to 2.5 s of speech, and none of it is usable until all of it is in, so
 ### Does it fit the hidden channel?
 
 Not yet. 40.4 bps with no timing, or 51 to 54 in packets, has to go where C3's measurements put a
-perfect code at 7, 11 and 14 bps (0, 3 and 6 dB) for the layout on main, and 27, 35 and 46 for the
-2-bit layout under trial on `claude/nascosto-c3-race`. So the second one could just carry a single
-stream at about 6 dB.
+perfect code at 7, 11 and 14 bps (0, 3 and 6 dB) for the layout on main. The 2-bit layouts under
+trial on `claude/nascosto-c3-race` reach 27, 35 and 46 at best, and could just carry a single stream
+at about 6 dB; the gentler ones carry less.
 
 The one idea here that gets near is to let the receiver help. It hears the voice too, so the sender
 can name only a class of phones that sound *unlike* each other, and the receiver picks within the
@@ -126,14 +131,13 @@ oracle = reference_events()["libri_777_m"]      # no model needed
 - **Human clips.** The words are LibriSpeech's own (`nascosto/data/transcripts.json`) for seven
   clips. The eighth, female_libri198, isn't there; two recognizers that C1 doesn't use agree on it
   but for one word (`data/corpus_text.json`). SottoTTS's front end turns the words into phonemes,
-  with ten corrected.
-  So the reference is what a dictionary says, not what a listener heard. `CtcWords` spells with the
-  same front end, which helps its score.
+  with ten corrected. So the reference is what a dictionary says, not what a listener heard.
+  `CtcWords` spells with the same front end, which helps its score.
 - **Times** come from PocketSphinx, a forced aligner. Against TIMIT's hand labels its phone starts
   have a median error of 10 ms, 75% within 20 ms. Against SottoTTS's own timing: 18 ms.
-- **Synthesized phrases** (18 clips, 102 s, apart from C7's own set in `nascosto/data/synth`) are spoken by SottoTTS (Sweet and Micro), which gives exact phonemes and
-  times. Its sound runs 50 ms ahead of its own lengths; `tools/synth.py` allows for that, and C6
-  should too.
+- **Synthesized phrases** (18 clips, 102 s, apart from C7's own set in `nascosto/data/synth`) are
+  spoken by SottoTTS (Sweet and Micro), which gives exact phonemes and times. Its sound runs 50 ms
+  ahead of its own lengths; `tools/synth.py` allows for that, and C6 should too.
 - **TIMIT sample** (NLTK's 160 sentences) has hand labels of what was really said. Even the right
   words, spelled by dictionary, differ from those labels by 17%, so 21 to 23% is close to the floor.
 - ZIPA was trained on LibriSpeech among others, and its paper doesn't say which part, so the 6.4%
@@ -143,10 +147,10 @@ oracle = reference_events()["libri_777_m"]      # no model needed
 
 `tables.npz` (0.5 MB) holds the predictor and phone lengths. The text is NLTK's Project Gutenberg
 selection (public domain, Austen left out because a test clip is hers); the lengths come from six
-LibriSpeech clips outside the test set. No test clip was used for training. Tuning used the six clips and half of the TIMIT sample, with one
-exception: that ZIPA writes "go" with əʊ was noticed on a test clip (it lowered
-the error by 0.2 points). Nothing from
-TIMIT is in this repository; its licence is non-commercial.
+LibriSpeech clips outside the test set. No test clip was used for training. Tuning used the six clips
+and half of the TIMIT sample, with one exception: that ZIPA writes "go" with əʊ was noticed on a test
+clip (it lowered the error by 0.2 points). Nothing from TIMIT is in this repository; its licence is
+non-commercial.
 
 ```sh
 pip install numpy soundfile pocketsphinx onnxruntime kaldi-native-fbank sherpa-onnx scikit-learn

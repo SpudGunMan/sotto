@@ -185,6 +185,27 @@ def classes_row(job):
     return row, [" ".join(NAMES[i] for i in np.flatnonzero(classes == j)) for j in range(k)] if 1 < k < 9 else None
 
 
+# vowels merged into 7 sorts, 3 sorts, one: what a receiver hearing the formants might restore
+SEVEN = dict(zip("iɪᵻeɛæaɑɒʌɔoʊuəɚɜɐᵊ", "iiiɛɛæɑɑɑɑɔɔuuəəəəə"))
+VOWELS = {"all": {}, "7": SEVEN, "3": {k: dict(zip("iɛæɑɔuə", "iiɑɑuuɑ"))[v] for k, v in SEVEN.items()},
+          "1": dict.fromkeys(SEVEN, "ə")}
+
+
+def vowel_row(job):
+    """Bits per second of the whole symbol stream (marks included) and of bare phones."""
+    name, text, secs = job
+    to, row = {S.ID[a]: S.ID[b] for a, b in VOWELS[name].items()}, [name]
+    for bare in (False, True):
+        def cut(q):
+            return [to.get(i, i) for i in q if not (bare and (i in S.STRESS or i in (S.LONG, S.SPACE)))]
+        lm, bits = NGram([cut(q) for q in text], 5), 0.0
+        for ev in oracle.reference_events().values():
+            q = cut([e.ph_id for e in ev])
+            bits -= sum(math.log2(lm.odds(q[:k], 64)[q[k]]) for k in range(1, len(q)))
+        row.append(round(bits / secs, 1))
+    return row
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("timit")
@@ -198,7 +219,11 @@ def main():
     ref = oracle.reference_events()
     clips = [(x, [(E.folded([p])[0], s, e) for p, s, e in E.phones(ref[c])]) for c, x in corpus.clips()]
     secs = sum(len(x) for x, _ in clips) / 16000
-    text = [[INDEX[p] for p in E.folded(S.to_phones(u))] for u in T.corpus(a.gutenberg)]
+    tokens = T.corpus(a.gutenberg)
+    with mp.Pool(4) as pool:
+        E.table(["vowels kept apart", "bps with marks", "bps, phones only"],
+                pool.map(vowel_row, [(v, tokens, secs) for v in VOWELS], 1))
+    text = [[INDEX[p] for p in E.folded(S.to_phones(u))] for u in tokens]
     with mp.Pool(4) as pool:
         heard = pool.map(hear, [(s, train, held, clips) for s in SNRS])
         rows = pool.map(classes_row, [(k, text, heard, secs) for k in (N, 12, 8, 6, 4, 3, 2, 1)], 1)
