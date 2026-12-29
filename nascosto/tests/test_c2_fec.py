@@ -174,14 +174,14 @@ def test_gate_with_5_percent_of_edges_misplaced(pool, rate):
     assert bler(pool, "5% of edges", rate=rate) < 0.05
 
 
-@pytest.mark.xfail(strict=True, reason="rate 1/2 loses about 12% of blocks here; see README.md")
+@pytest.mark.xfail(strict=True, reason="rate 1/2 loses about 9% of blocks here; see README.md")
 def test_gate_with_5_percent_of_all_slots_misread(pool):
     assert bler(pool, "5% of slots", rate=0.5) < 0.05
 
 
-def test_no_regression_with_5_percent_of_all_slots_misread(pool):
-    assert bler(pool, "5% of slots", rate=0.5) < 0.15
-    assert bler(pool, "5% of slots", rate=0.25) < 0.05
+def test_gate_at_a_lower_rate_with_5_percent_of_all_slots_misread(pool):
+    assert bler(pool, "5% of slots", rate=1 / 3) < 0.05
+    assert bler(pool, "5% of slots", rate=0.5) < 0.12      # what it does today, so it can't get worse unseen
 
 
 @pytest.mark.parametrize("kind", list(bench.UNMARKED))

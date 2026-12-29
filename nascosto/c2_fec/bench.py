@@ -2,7 +2,7 @@
 
 Channel model
   voicing     runs of voiced and unvoiced slots with geometric lengths, mean RUN slots for a 50%
-              share (real speech: 3.3-4.5 voiced, 6-9 unvoiced, see README.md)
+              share (C3's mask of the corpus clips: 3 to 5 voiced, 5 to 12 unvoiced)
   mismatch    at a voicing edge the receiver's edge lands one slot early or late, often enough
               that `mismatch` of all slots differ. A marked slot it misses is an erasure. An
               unmarked slot it reads gives cos(theta) of a random phase, leaning to bit 0, where
@@ -35,7 +35,7 @@ from ..contracts import WM_SLOT_MS, WmSlotRx                # noqa: E402
 from . import FecConfig, SlotFec, StreamDecoder, conv, framing     # noqa: E402
 
 RUN = 5.0
-LEAN = 0.62             # share of natural-speech soft values that favour bit 0 (README.md)
+LEAN = 0.62             # share of unmarked soft values that favour bit 0 (0.69 to 0.84 in unmarked_speech.npz)
 SLOT_S = WM_SLOT_MS / 1000.0
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, "speech_masks.json")) as _f:
@@ -60,7 +60,8 @@ def esn0_for_ber(p):
 
 
 def runs(rng, n, share, run=RUN):
-    """n slots of the corpus clips' own voicing for share "speech", else random: n slots, on for `share` of them in geometric bursts; the shorter kind averages `run`."""
+    """n slots, on for `share` of them in geometric bursts; the shorter kind averages `run`. With
+    share "speech", the corpus clips' own voicing."""
     if share == "speech":
         clips = [np.array(list(m)) == "1" for m in SPEECH.values()]
         return np.concatenate([clips[i] for i in rng.integers(0, len(clips), n // 370 + 1)])[:n]
@@ -262,7 +263,7 @@ def bench_lookahead(pool):
 
 def bench_false(pool, blocks=32_000):
     """False blocks on input that carries nothing."""
-    for name, kind, n in (("1/2", "speech", blocks), ("1/2", "lean80", blocks), ("1/2", "noise", blocks),
+    for name, kind, n in (("1/2", "speech", blocks * 3 // 2), ("1/2", "lean80", blocks), ("1/2", "noise", blocks),
                           ("1/2", "zeros", blocks // 4), ("1/3", "speech", blocks), ("1/4", "speech", blocks)):
         yield dict(code=name, **unmarked(pool, FecConfig(rate=RATES[name]), kind, n))
 
