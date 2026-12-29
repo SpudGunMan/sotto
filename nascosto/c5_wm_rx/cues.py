@@ -40,13 +40,19 @@ def _band_sums(row: np.ndarray, centres: np.ndarray, half: float, dbin: float) -
     return c[hi] - c[lo]
 
 
-def extract_cues(x: np.ndarray, T) -> list[AnalogCue]:
+def extract_cues(x: np.ndarray, T, lift: bool = False) -> list[AnalogCue]:
+    """lift=True (Mode H): the sender lifted the treble before marking (c3_wm_tx.lift); take
+    it off rk_db so the envelope is the voice's own colour."""
     P, N, dbin = T.P, T.N, T.dbin
     wss = np.sum(np.hanning(tr.WIN) ** 2)
     scale = 32767.0 ** 2 / (tr.NFFT * wss)          # band power -> A^2 on sotto's scale
     lo, hi = tr.BAND
     inb_k = (KFREQ >= lo) & (KFREQ <= hi)
     first_in, last_in = np.argmax(inb_k), len(KFREQ) - 1 - np.argmax(inb_k[::-1])
+    if lift:
+        from nascosto.c3_wm_tx.lift import gain_db
+    else:
+        gain_db = None
     out = []
     for i in range(P.shape[0]):
         vp = float(np.clip(T.vprob[i], 0.0, 1.0))
@@ -62,6 +68,8 @@ def extract_cues(x: np.ndarray, T) -> list[AnalogCue]:
         inb = (fk >= lo) & (fk <= hi)
         if inb.sum() >= 2:
             adb = 10 * np.log10(a2[inb])
+            if gain_db is not None:
+                adb = adb - gain_db(fk[inb])
             adb = np.maximum(adb, adb.max() - 50.0)
             rk = np.interp(KFREQ, fk[inb], adb)
             rs = np.interp(KFREQ, fk[inb], snr_h[inb])
