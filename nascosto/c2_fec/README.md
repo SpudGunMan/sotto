@@ -2,7 +2,10 @@
 
 C2 takes payload bytes from C1 and lays them out as bits on the slots C3 can mark. At the other end
 it takes C5's soft values and gives back the blocks it is sure of. `SlotFec` implements the
-`FecTransport` contract. `StreamDecoder` is the same receiver a few slots at a time.
+`FecTransport` contract for Modes A and B. `StreamDecoder` is the same receiver a few slots at a time.
+
+**The hiss and Mode H** (contract version 3, 120 and 48 bits a slot) have their own transport, `HissFec`, with another code and
+fixed blocks: [HISS.md](HISS.md). The rest of this page is about Modes A and B.
 
 ```python
 from nascosto.c2_fec import FecConfig, SlotFec
@@ -26,7 +29,7 @@ blocks = fec.decode_slots(rx)                   # DecodedBlock list; a block los
   1/2 loses 40% of blocks at 12% and nearly all at 20%, however good the soft values are.
 - **Lookahead:** a 4-byte block at rate 1/2 takes 1.2 s of speech at 50% voicing. SPEC.md's 300 to 450 ms
   holds about 28 coded bits, which is no block at all.
-- **Layout version 2** isn't supported yet. [What it needs](#layout-version-2) is below.
+- **Layout version 2** and the hiss are `HissFec`'s job: [HISS.md](HISS.md).
 
 ## How it works
 
@@ -207,46 +210,7 @@ at 41, 32, 21 and 17 bit/s for these four levels, so C2 at its best rate deliver
 that. 3 and 0 dB weren't run.
 
 At 10 dB the reader misses 30% of the marked slots and gets 16% of the bits wrong. That is where the
-low rates earn their keep. Below that, layout version 1 leaves too little to work with.
-
-## Layout version 2
-
-Mode H (C3's MODULATION.md) offers many weak bits in place of a few strong ones: about 0.1 bit of
-information in each at 35% raw errors. A code for it has to send each payload bit some 25 times, much
-lower than the 1/4 to 1/6 in SPEC.md section 7. C2's decoder already adds up coded bits that are sent
-more than once. This is the share of a perfect code's payload that it then delivers, losing at most 5%
-of blocks, with the block's place known:
-
-| Payload + CRC, bits | 0.05 bit of information per bit sent (39% raw errors) | 0.10 (35%) | 0.30 (24%) |
-|---|---|---|---|
-| 8 + 8 | 24% | 24% | 29% |
-| 16 + 8 | 32% | 35% | 39% |
-| 16 + 12 | 28% | 30% | 36% |
-| 24 + 12 | 33% | 35% | 41% |
-| 32 + 12 | 35% | 38% | 42% |
-| 64 + 12 | 40% | 41% | 45% |
-| 64 + 16 | 35% | 38% | 43% |
-
-With 4-byte blocks that is 35 to 38%. Against RACE.md's 17, 24 and 32 bit/s for a perfect code at 0, 3
-and 6 dB, it comes to about **6, 9 and 12 bit/s**, and a 4-byte block takes about 5, 3.5 and 2.6 seconds.
-These are estimates: they take every bit to be equally reliable, and they leave out block search and
-fading. Two bytes with CRC-8 deliver nearly the same share in half the time, at the price of more wrong
-blocks. One byte delivers a quarter. A stronger code (K=9, or a list decoder) should gain something, which hasn't been
-measured.
-
-**Carries over as it is:** the code and decoder, the CRC with its block numbers, whitening, the 8-slot
-steps, the block search and the false-alarm test.
-
-**Has to change for 48-bit slots:**
-
-- `encode_slots` accepts 2 or 4 bits a slot, and `StreamDecoder` keeps 4 soft values a slot. Both need 48.
-- Block length has to be set in voiced slots. It is now worked out from bits per slot, and in Mode H the
-  number of bits really sent (12 to 40 or so) depends on the pitch.
-- `rate` stops at 1/4. Lower rates repeat coded bits, which the slot map and decoder already do.
-- The slot map's stride should be checked for slots where only some harmonics exist, so that each block
-  bit still gets its share. The whitening sequence should be made longer than 85 slots.
-- The upside-down test can go: Mode H's reference harmonics settle the phase.
-- Every figure on this page has to be measured again, with C5's soft values.
+low rates earn their keep. Below that, layout version 1 leaves too little to work with, and the hiss takes over.
 
 ## Layouts that were tried and dropped
 
