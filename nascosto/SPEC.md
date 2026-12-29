@@ -84,8 +84,9 @@ All 7 components communicate **strictly** through the frozen schemas in
 
 - `SAMPLE_RATE_HZ = 16000`, `FRAME_HOP_MS = 10` (`160` samples), `WM_SLOT_MS = 32` (`512` samples).
 - `PhonemeEvent(ph_id: 0..63, start_ms, dur_ms, conf_q8)` — `ph_id` indexes `tts.stts_ref.SYMBOLS`.
-- `WmSlotTx(slot_idx, voiced, n_bits, bits[4])` and
-  `WmSlotRx(slot_idx, voiced_prob_q8, n_bits, llr[4], f0_hz, df_hz, snr_db)` (`llr == 0`: erasure).
+- `WmSlotTx(slot_idx, voiced, n_bits, bits[n_bits])` and
+  `WmSlotRx(slot_idx, voiced_prob_q8, n_bits, llr[n_bits], f0_hz, df_hz, snr_db)` (`llr == 0`: erasure),
+  with `n_bits` 0, 2 (Mode B), 4 (Mode A) or, since contract version 2, 48 (Mode H).
 - `AnalogCue(frame_idx, f0_hz, df_hz, voiced_prob, energy_db, snr_db, rk_db[20], rk_snr_db[20])`.
 - `ChannelConfig(snr_db, cfo_hz, filter_preset, fading_profile, agc_clip_db, seed)`.
 
@@ -200,6 +201,15 @@ To bridge the gap between Layout v1 (clean sound, 9–16 bps) and Idea 3b (high 
 | **`preemph + dqpsk_split` (600–2700 Hz)** | **Clean** | **29 bit/s** | **39 bit/s** | **50 bit/s** |
 
 DX pre-emphasis alone adds **+44% capacity at 0 dB** (`16 -> 23 bit/s`), and `preemph + dqpsk_split` (600–2700 Hz) delivers **3.2× Layout v1** while keeping crystal-filter phase-bend cancellation, single-scalar CFO, and clean audio—matching Recommendation 1's **18–26 bps Profile L** payload target right down to 0 dB. (Further +2–3 dB gain is available at the receiver by replacing 1-slot `z1 * conj(z0)` with multi-slot / decision-directed phase averaging over each voiced run.)
+
+### Decision (Jeff, 2026-12-28): Layout v2 reads each harmonic against the one below it
+
+The table above assumes a receiver that knows the pitch. Finding it blind, through crystal filters and
+20 Hz off tune, `preemph + dqpsk_split` (600–2700 Hz) carries at most 8 / 11 / 18 bit/s at 0 / 3 / 6 dB. The
+same harmonics read against **the harmonic below in the same slot** carry 17 / 24 / 32
+([`RACE.md`](c3_wm_tx/race/RACE.md)). Layout v2 keeps this addendum's treble lift, unmarked lows and
+lower payload, and changes that one step: [`MODULATION.md`](c3_wm_tx/MODULATION.md) is the definition.
+Where the table below says time-differential, read "against the harmonic below".
 
 ### Component Updates Required to Adopt Layout v2 + Profile L
 

@@ -18,13 +18,14 @@ if _SOTTO_ROOT not in sys.path:
     sys.path.insert(0, _SOTTO_ROOT)
 from tts.stts_ref import SYMBOLS as PHONEME_SYMBOLS  # noqa: E402
 
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2  # 2: a slot may also hold 48 bits (MODULATION.md layout version 2)
 SAMPLE_RATE_HZ = 16000
 FRAME_HOP_MS = 10
 FRAME_SAMPLES_16K = SAMPLE_RATE_HZ * FRAME_HOP_MS // 1000  # 160
 WM_SLOT_MS = 32
 WM_SLOT_SAMPLES_16K = SAMPLE_RATE_HZ * WM_SLOT_MS // 1000  # 512
-WM_MAX_BITS = 4
+WM_MAX_BITS = 48
+WM_SLOT_BITS = (0, 2, 4, 48)  # nothing, Mode B, Mode A, Mode H
 N_RK_BANDS = 20
 
 assert len(PHONEME_SYMBOLS) == 64, f"Expected 64 SottoTTS symbols, got {len(PHONEME_SYMBOLS)}"
@@ -61,14 +62,14 @@ class WmSlotTx:
     """One 32 ms transmit watermark slot fed into C3 (PhaseEmbedder)."""
     slot_idx: int
     voiced: bool
-    n_bits: int                    # 0 (unvoiced), 2 (Mode B), or 4 (Mode A)
+    n_bits: int                    # 0 (unvoiced), 2 (Mode B), 4 (Mode A), or 48 (Mode H)
     bits: tuple[int, ...] = ()     # length == n_bits, each 0 or 1
 
     def validate(self) -> None:
         if self.slot_idx < 0:
             raise ValueError(f"slot_idx < 0: {self.slot_idx}")
-        if self.n_bits not in (0, 2, 4):
-            raise ValueError(f"n_bits must be 0, 2, or 4: {self.n_bits}")
+        if self.n_bits not in WM_SLOT_BITS:
+            raise ValueError(f"n_bits must be one of {WM_SLOT_BITS}: {self.n_bits}")
         if len(self.bits) != self.n_bits or any(b not in (0, 1) for b in self.bits):
             raise ValueError(f"invalid bits for n_bits={self.n_bits}: {self.bits}")
 
@@ -78,7 +79,7 @@ class WmSlotRx:
     """One 32 ms receive watermark slot emitted by C5 (PhaseDemodulator) to C2 (FecTransport)."""
     slot_idx: int
     voiced_prob_q8: int            # 0..255
-    n_bits: int                    # 0 (erasure), 2, or 4
+    n_bits: int                    # 0 (erasure), 2, 4, or 48
     llr: tuple[int, ...]           # int8 soft LLRs in [-127, 127]; >0 favors bit 1, 0 = erasure
     f0_hz: float
     df_hz: float
@@ -89,7 +90,7 @@ class WmSlotRx:
             raise ValueError(f"slot_idx < 0: {self.slot_idx}")
         if not (0 <= self.voiced_prob_q8 <= 255):
             raise ValueError(f"voiced_prob_q8 out of range: {self.voiced_prob_q8}")
-        if self.n_bits not in (0, 2, 4) or len(self.llr) != self.n_bits:
+        if self.n_bits not in WM_SLOT_BITS or len(self.llr) != self.n_bits:
             raise ValueError(f"llr length mismatch: n_bits={self.n_bits}, len={len(self.llr)}")
         if any(not (-127 <= x <= 127) for x in self.llr):
             raise ValueError(f"llr out of int8 range: {self.llr}")
