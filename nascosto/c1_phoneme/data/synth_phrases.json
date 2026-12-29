@@ -1,0 +1,16 @@
+{
+  "about": "Phrases for the synthesized set, spoken by SottoTTS (tools/synth.py). Kept apart from the human clips: the C1 gate is about those.",
+  "everyday": [
+    "The dog chased the ball across the yard, and nobody tried to stop it.",
+    "I left my umbrella on the bus. Could you call them for me?",
+    "The library closes early on Sunday, so we should leave by noon."
+  ],
+  "ham": [
+    "CQ CQ CQ, this is AG7EW calling CQ and standing by.",
+    "W1AW, this is KD7ABC. You are five nine in Seattle.",
+    "Your signal report is five seven, with some fading. My name is Jeff.",
+    "The net meets at 1930 on 3.985 megahertz, lower sideband.",
+    "N0QZX, please move up five to 14.250 and call again, over.",
+    "Seventy three, and good DX. This is VE7XYZ, clear."
+  ]
+}
