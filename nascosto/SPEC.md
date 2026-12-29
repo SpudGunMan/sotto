@@ -230,6 +230,15 @@ Rather than relying solely on a static frequency cutoff (`600 Hz`), a lightweigh
 - **Masked unvoiced & post-masking transport:** Harvest unvoiced fricatives (`/s,ʃ,f/`) and the 50–100 ms temporal post-masking shadow after loud vowels by injecting a noise-shaped spread-spectrum (DSSS) carrier strictly below the instantaneous masking threshold $M(f, t)$.
 - **Blind-receiver invariant:** Keep the `(slot, harmonic)` bit indexing completely deterministic and use the psychoacoustic model only to modulate continuous embedding strength ($\alpha_k \in [0, 1]$ / DSSS gain $\le M(f, t)$), so a 0 dB noisy receiver never loses framing sync and soft LLRs weight each symbol automatically.
 
+### Decision (Jeff, 2026-12-29): a hiss on top of Mode H for weak signals
+
+The masking idea above was tried in several forms and chosen by ear. Noise kept strictly under the masking threshold
+survives an SSB channel but carries little below 0 dB, and gave a low voice a second, shifted pitch. What Jeff chose is a hiss that
+stays soft in pauses, drops under quiet speech and rises with loud speech. With Mode H it could carry about 18 / 36 / 60 / 87 bit/s
+at -6 / -3 / 0 / 3 dB, against 3 / 9 / 19 / 27 for Mode H alone. It is audible on a strong signal.
+[`HISS.md`](c3_wm_tx/HISS.md) is the definition, [`RESULTS.md`](c3_wm_tx/RESULTS.md) has the numbers. C2, C5 and the contracts don't
+know it yet.
+
 
 
 

@@ -131,6 +131,42 @@ voice's peaks against its average by about 1 to 2 dB inside the SSB band, and a 
 speech processor is limited by its peaks. At -2 dB with the lift this carries 10 bit/s, against 11 at 0 dB without. So the
 lift pays where a processor or compressor evens out the peaks, and gives nothing where none does.
 
+## The hiss (HISS.md)
+
+Jeff chose this one by ear on 2026-12-29, "stronger" of two, for weak signals. It goes on top of Mode H.
+What a perfect code could carry over C4's channel, crystal filters at both ends; the receiver finds the tuning, phase and
+filters itself and is told where the slots start and how loud the noise is (`python -m nascosto.c3_wm_tx.hiss_reader`):
+
+| Bit/s | -6 dB | -3 dB | 0 dB | 3 dB |
+|---|---|---|---|---|
+| Mode H alone, 20 Hz off tune | 3 | 9 | 19 | 27 |
+| Mode H under the hiss | 2 | 8 | 13 | 18 |
+| **The hiss** | **16** | **28** | **47** | **69** |
+| **Both** | **18** | **36** | **60** | **87** |
+| The hiss, 60 Hz off tune, the other way | 16 | 29 | 45 | 64 |
+| The hiss, mild fading (`watterson_good`) | 10 | 19 | 31 | 46 |
+| The hiss, moderate fading (`watterson_mod`) | 4 | 16 | 27 | 40 |
+
+At -6 dB in moderate fading one clip in eight or more loses the tuning.
+
+Real data, with a simple code (rate 1/4, constraint length 9, repeated over 2 s): blocks that arrive without an error, of 82.
+
+| Data rate | -6 dB | -3 dB | 0 dB | 3 dB |
+|---|---|---|---|---|
+| 10 bit/s | 67% | 87% | 94% | 98% |
+| 20 bit/s | 22% | 56% | 85% | 93% |
+| 30 bit/s | 7% | 29% | 59% | 80% |
+| 10 bit/s, mild fading | 28% | 52% | 70% | 85% |
+
+Two seconds is short for it: a block that falls on quiet speech gets little hiss. Longer blocks should do better.
+
+**What it costs.** Against the lifted voice, on a strong signal: PESQ drops 1.9 with Mode H and the hiss, 0.4 with Mode H alone, and
+extended STOI is 0.93 against 0.99. The hiss's mean power is 11 dB under the voice, and the peak-to-average ratio rises by 0.4 dB.
+Both PESQ and STOI are over C3's gate, which was written for Mode A. The hiss adds no delay: it needs 129 ms of the voice ahead, and Mode H
+already waits longer. With it the Python runs about four times faster than real time here, against six without.
+
+One bit pattern per clip and one noise seed for the first table, so a few bit/s either way mean nothing.
+
 ## Cost
 
 The delay is 180 ms at most (`StreamingEmbedder.DELAY`): 60 ms of it is the pitch tracker waiting to
