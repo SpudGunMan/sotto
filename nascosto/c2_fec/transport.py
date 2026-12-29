@@ -53,7 +53,9 @@ def _pick(cfg, voiced, bps):
     while s < n:
         ends = np.minimum(np.arange(s + cfg.step, s + cfg.max_span + 1, cfg.step), n)
         full = np.flatnonzero(count[ends] - count[s] >= nv)
-        if count[ends[0]] == count[s] or not len(full):     # silence, or a pause too long to straddle
+        # don't start on a step with a single voiced slot, which is easily missed, or before a pause
+        # too long to straddle
+        if count[ends[0]] - count[s] < 2 or not len(full):
             s += cfg.step
             continue
         e = int(ends[full[0]])
@@ -177,7 +179,8 @@ class StreamDecoder:
         s, e = s[s >= 0], e[s >= 0]
         c = self.count
         ok = (c[e] - c[s] >= self.least) & (c[e] - c[s] <= MOST_HEARD * nv + cfg.step)
-        ok &= (c[e] > c[e - cfg.step]) & (c[s + cfg.step] > c[s])   # its first and last steps have voicing
+        ok &= c[e] > c[e - cfg.step]                    # its last step has voicing, and so has its first,
+        ok &= (c[s + cfg.step] > c[s]) | self.locked    # though a receiver can miss all of that
         return s[ok], e[ok] - 1
 
     def _decode(self, s, end):
