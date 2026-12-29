@@ -187,3 +187,371 @@ def test_c4_rejects_unknown_presets(synthetic_vowel_pcm):
         ch.apply(synthetic_vowel_pcm, ChannelConfig(filter_preset="nope"))
     with pytest.raises(ValueError):
         ch.apply(synthetic_vowel_pcm, ChannelConfig(fading_profile="nope"))
+
+
+# ---------------------------------------------------------------- C7
+
+import json  # noqa: E402
+import os  # noqa: E402
+
+from nascosto.c7_eval import (  # noqa: E402
+    GATE_NAMES,
+    Pipeline,
+    SpeechQualityEvaluator,
+    SweepSpec,
+    assert_gates,
+    check_gates,
+    dumps_report,
+    run,
+)
+from nascosto.c7_eval import metrics as M  # noqa: E402
+from nascosto.contracts import (  # noqa: E402
+    AnalogCue,
+    DecodedBlock,
+    PhonemeEvent,
+    QualityEvaluator,
+    WmSlotRx,
+    WmSlotTx,
+)
+
+
+def _speechlike(dur_s: float = 3.0, f0: float = 130.0, seed: int = 0) -> np.ndarray:
+    """Harmonic 'syllables' at 4 Hz with silences: something STOI and PESQ can score."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(dur_s * SR)) / SR
+    pitch = f0 * (1 + 0.08 * np.sin(2 * np.pi * 0.7 * t))
+    ph = 2 * np.pi * np.cumsum(pitch) / SR
+    y = sum((1.0 / k) * np.sin(k * ph + rng.uniform(0, 6.28)) for k in range(1, 25))
+    env = np.clip(np.sin(2 * np.pi * 2.0 * t), 0, None) ** 1.5
+    y = y * env * (1 + 0.5 * np.sin(2 * np.pi * 5 * t))
+    return (0.25 * y / np.max(np.abs(y))).astype(np.float32)
+
+
+def test_c7_edit_distance_wer_per():
+    assert M.edit_distance("kitten", "sitting") == 3
+    assert M.wer("The cat, sat.", "the cat sat") == 0.0
+    assert M.wer("a b c d", "a x c") == 0.5
+    assert M.wer("", "") == 0.0
+    ev = [PhonemeEvent(i, 10 * j, 10) for j, i in enumerate([0, 5, 6, 7, 1])]
+    hyp = [PhonemeEvent(i, 10 * j, 10) for j, i in enumerate([5, 9, 7])]
+    assert M.per(ev, hyp) == pytest.approx(1 / 3)
+
+
+def test_c7_slot_ber_and_bler():
+    tx = [WmSlotTx(0, True, 4, (1, 0, 1, 1)), WmSlotTx(1, False, 0, ()),
+          WmSlotTx(2, True, 4, (0, 0, 1, 0))]
+    rx = [WmSlotRx(0, 255, 4, (50, -20, -3, 0), 140.0, 50.0, 3.0),
+          WmSlotRx(2, 255, 2, (-9, 9), 140.0, 50.5, 3.0)]
+    b = M.slot_ber(tx, rx)
+    assert b["bits_sent"] == 8
+    assert b["bits_decided"] == 5
+    assert b["bit_errors"] == 2          # slot 0 bit 2, slot 2 bit 1
+    assert b["ber"] == pytest.approx(0.4)
+    assert b["erasure_rate"] == pytest.approx(3 / 8)
+    blocks = [DecodedBlock(0, 0, 3, b"\x01", True, 200), DecodedBlock(1, 3, 6, b"\x07", True, 200),
+              DecodedBlock(2, 6, 9, b"\x03", False, 10)]
+    assert M.block_error_rate(blocks, 4) == pytest.approx(0.5)
+    assert M.block_error_rate(blocks, 4, [b"\x01", b"\x02", b"\x03", b"\x04"]) == pytest.approx(0.75)
+    assert M.block_error_rate([], 0) is None
+
+
+def test_c7_snr_threshold_crossing():
+    snrs = [-6, -3, 0, 3, 6]
+    r = M.snr_at_threshold(snrs, [0.9, 0.6, 0.3, 0.1, 0.05], 0.15, higher_is_better=False)
+    assert r == {"snr_db": pytest.approx(2.25), "bound": "exact"}
+    assert M.snr_at_threshold(snrs, [0.1] * 5, 0.15, False)["bound"] == "below_grid"
+    assert M.snr_at_threshold(snrs, [0.5] * 5, 0.15, False)["bound"] == "above_grid"
+    s = M.snr_at_threshold(snrs, [0.3, 0.5, 0.65, 0.8, 0.9], 0.70, higher_is_better=True)
+    assert s["snr_db"] == pytest.approx(1.0) and s["bound"] == "exact"
+    # a dip above the threshold region doesn't fool it: the lowest connected region counts
+    d = M.snr_at_threshold(snrs, [0.1, 0.5, 0.1, 0.1, 0.1], 0.15, False)
+    assert d["snr_db"] == pytest.approx(-3 + 0.35 / 0.4 * 3)
+
+
+def test_c7_pitch_and_gpe():
+    t = np.arange(SR) / SR
+    y = np.sin(2 * np.pi * 150 * t) + 0.5 * np.sin(2 * np.pi * 300 * t)
+    f0, v = M.yin_f0(y, SR)
+    assert v.mean() > 0.9
+    assert np.median(f0[v]) == pytest.approx(150.0, abs=0.5)
+    est = f0.copy()
+    est[:10] *= 2.0                    # octave errors in 10 frames
+    assert M.gross_pitch_error(f0, est) == pytest.approx(v[:10].sum() / v.sum(), abs=1e-9)
+    mask = M.slot_voicing(v, 512, n_slots=len(y) // 512)
+    assert len(mask) == 31 and all(mask[1:-1])
+
+
+def test_c7_papr_and_alignment():
+    tone = _tone(800.0, 1.0, 0.5).astype(float)
+    assert M.papr_db(tone) < 1.0          # SSB envelope is flat (bar the block-edge ripple)
+    assert M.papr_db(tone, envelope=False) == pytest.approx(3.01, abs=0.05)
+    x = _speechlike()
+    shifted = HfSsbChannel().apply(np.concatenate([np.zeros(37, np.float32), x]),
+                                   ChannelConfig(cfo_hz=60.0, seed=1))
+    _, _, lag = M.align(x, shifted, 400, SR)
+    assert abs(lag - 37) <= 4             # envelope alignment: a few samples, plenty for STOI
+
+
+def test_c7_stoi_pesq_sanity():
+    pytest.importorskip("pystoi")
+    pytest.importorskip("pesq")
+    x = _speechlike()
+    assert M.stoi(x, x, SR) == pytest.approx(1.0, abs=1e-6)
+    assert M.pesq_score(x, x, SR) > 4.4
+    ch = HfSsbChannel()
+    s_hi = M.stoi(x, ch.apply(x, ChannelConfig(snr_db=12.0, seed=1)), SR)
+    s_lo = M.stoi(x, ch.apply(x, ChannelConfig(snr_db=-6.0, seed=1)), SR)
+    assert s_lo < s_hi < 1.0
+
+
+class _FakeAsr:
+    """Transcribes by similarity to a fixed clean signal: every 0.1 of lost correlation costs a word."""
+    name = "fake"
+
+    def __init__(self, ref):
+        self.ref = np.asarray(ref, float)
+
+    def transcribe(self, pcm16k):
+        y = np.asarray(pcm16k, float)[:len(self.ref)]
+        c = float(np.corrcoef(self.ref[:len(y)], y)[0, 1]) if np.std(y) > 0 else 0.0
+        words = "one two three four five six seven eight nine ten".split()
+        bad = int(np.clip(round((1 - c) * 10), 0, 10))
+        return " ".join(words[:10 - bad] + ["x"] * bad)
+
+
+def test_c7_evaluator_protocol_and_fields():
+    pytest.importorskip("pystoi")
+    pytest.importorskip("pesq")
+    x = _speechlike()
+    ev = SpeechQualityEvaluator(asr=_FakeAsr(x))
+    assert isinstance(ev, QualityEvaluator)
+    cfg = ChannelConfig(snr_db=0.0, cfo_hz=50.0, seed=2)
+    raw = HfSsbChannel().apply(x, cfg)
+    marked = x * 0.999
+    cues = [AnalogCue(i, 130.0 if i % 2 else 0.0, 49.0, 0.9 if i % 2 else 0.1, 50.0, 0.0,
+                      (0.0,) * 20, (0.0,) * 20) for i in range(len(x) // 160)]
+    m = ev.evaluate("synth", x, raw, marked, x, cfg, SR, cues=cues,
+                    ref_events=[PhonemeEvent(5, 0, 50)], tx_events=[PhonemeEvent(6, 0, 50)])
+    assert m.clip_id == "synth" and m.channel == cfg
+    assert m.stoi_boosted == pytest.approx(1.0, abs=1e-6)
+    assert m.stoi_raw < m.stoi_marked
+    assert m.wer_boosted == 0.0 and m.wer_raw > 0.0
+    assert m.extra["delta_stoi"] < 0.01 and m.extra["delta_pesq"] < 0.1
+    assert m.extra["delta_wer"] == 0.0
+    assert m.papr_delta_db == pytest.approx(0.0, abs=1e-6)
+    assert m.cfo_err_hz == pytest.approx(1.0)
+    assert m.per_tx == 1.0
+    assert m.pitch_gpe is not None and m.pitch_gpe < 0.5
+    json.dumps(m.to_dict(), default=float)
+
+
+def _report_stub(points, conds, gains=None, far=None):
+    return {"points": points, "conditions": conds, "snr_gain": gains or {}, "far": far or {}}
+
+
+def _pt(cond, snr, cfo, flt="ssb_crystal8", fad="none", **metrics):
+    extra = metrics.pop("extra", {})
+    return {"condition": cond, "channel": {"snr_db": snr, "cfo_hz": cfo, "filter_preset": flt,
+                                           "fading_profile": fad},
+            "metrics": {**metrics, "extra": extra}}
+
+
+def test_c7_gates_pass_fail_skip():
+    empty = check_gates(_report_stub([], {}))
+    assert set(empty) == set(GATE_NAMES)
+    assert all(g["status"] == "skipped" for g in empty.values())
+
+    m1 = [_pt("c", 100.0, 0.0, stoi_marked=0.99, papr_delta_db=0.2,
+              extra={"delta_stoi": 0.01, "delta_pesq": 0.1, "delta_wer": 0.0})]
+    assert check_gates(_report_stub(m1, {}))["M1"]["status"] == "pass"
+    m1[0]["metrics"]["papr_delta_db"] = 0.9
+    g = check_gates(_report_stub(m1, {}))["M1"]
+    assert g["status"] == "fail" and "delta_papr_db" in g["notes"][0]
+
+    m2 = [_pt("x", 0.0, 50.0, cfo_err_hz=1.0, post_fec_bler=0.05),
+          _pt("y", 0.0, -50.0, cfo_err_hz=1.2, post_fec_bler=0.08)]
+    far = {"false_accepts": 0, "trials": 20000, "rate": 0.0}
+    assert check_gates(_report_stub(m2, {}, far=far))["M2"]["status"] == "pass"
+    assert check_gates(_report_stub(m2, {}))["M2"]["status"] == "skipped"
+
+    conds = {"a": {"filter_preset": "ssb_crystal8", "fading_profile": "none", "cfo_hz": 50.0},
+             "f": {"filter_preset": "ssb_crystal8", "fading_profile": "watterson_good",
+                   "cfo_hz": 50.0}}
+    pts = [_pt("a", 0.0, 50.0, stoi_boosted=0.75), _pt("f", 3.0, 50.0, fad="watterson_good",
+                                                       wer_boosted=0.12)]
+    gains = {"a": {"wer15": {"gain_db": 4.5}}}
+    rep = _report_stub(pts, conds, gains)
+    res = check_gates(rep)
+    assert res["M3"]["status"] == "pass" and res["M4"]["status"] == "pass"
+    gains["a"]["wer15"]["gain_db"] = 3.5
+    res = check_gates(rep)
+    assert res["M3"]["status"] == "fail" and res["M4"]["status"] == "pass"
+    rep["gates"] = res
+    with pytest.raises(AssertionError, match="M3 fail"):
+        assert_gates(rep, ["M3", "M4"])
+    assert_gates(rep, ["M4"])
+    with pytest.raises(AssertionError):
+        assert_gates(rep, ["M1"])
+    assert_gates(rep, ["M1", "M4"], allow_skipped=True)
+
+
+# Fake C1/C2/C3/C5/C6 that exercise the runner's glue through the frozen protocols.
+
+PILOT_HZ = 6000.0
+
+
+class _Frontend:
+    def extract(self, pcm, sr=16000):
+        return [PhonemeEvent(10 + i % 40, 100 * i, 90) for i in range(len(pcm) // 1600)]
+
+    def pack(self, events):
+        return bytes(e.ph_id for e in events)
+
+    def unpack(self, payload):
+        return [PhonemeEvent(b, 100 * i, 90) for i, b in enumerate(payload) if b < 64]
+
+
+class _Fec:
+    """One payload byte + 4-bit XOR check per block = 12 bits = three 4-bit voiced slots."""
+
+    def encode_slots(self, payload, voiced_mask, bits_per_slot=4):
+        bits = []
+        for byte in payload:
+            nib = [(byte >> 4) & 15, byte & 15]
+            for v in nib + [nib[0] ^ nib[1]]:
+                bits += [(v >> k) & 1 for k in (3, 2, 1, 0)]
+        out = []
+        pos = 0
+        for i, v in enumerate(voiced_mask):
+            if v and pos < len(bits):
+                out.append(WmSlotTx(i, True, 4, tuple(bits[pos:pos + 4])))
+                pos += 4
+            else:
+                out.append(WmSlotTx(i, False, 0, ()))
+        return out
+
+    def decode_slots(self, slots):
+        llrs = [x for s in slots for x in s.llr]
+        blocks = []
+        for b in range(len(llrs) // 12):
+            seg = llrs[12 * b:12 * b + 12]
+            bits = [int(x > 0) for x in seg]
+            nib = [int("".join(map(str, bits[k:k + 4])), 2) for k in (0, 4, 8)]
+            ok = all(x != 0 for x in seg) and nib[2] == nib[0] ^ nib[1]
+            blocks.append(DecodedBlock(b, 3 * b, 3 * b + 3, bytes([nib[0] << 4 | nib[1]]), ok, 200))
+        return blocks
+
+
+class _Embedder:
+    def embed(self, pcm, slots, sr=16000):
+        t = np.arange(len(pcm)) / sr
+        return (pcm + 0.02 * np.sin(2 * np.pi * PILOT_HZ * t)).astype(np.float32)
+
+
+class _Demod:
+    """Sees the pilot -> returns the transmitted bits (sign errors grow as SNR drops)."""
+
+    def __init__(self, fec_slots):
+        self.fec_slots = fec_slots
+
+    def demodulate(self, pcm_rx, sr=16000, bits_per_slot=4):
+        spec = np.abs(np.fft.rfft(pcm_rx))
+        f = np.fft.rfftfreq(len(pcm_rx), 1 / sr)
+        near = (f > PILOT_HZ - 150) & (f < PILOT_HZ + 150)      # the pilot moves with the CFO
+        marked = spec[near].max() > 8 * np.median(spec[(f > 5000) & (f < 7000)])
+        rng = np.random.default_rng(len(pcm_rx))
+        slots = []
+        for s in self.fec_slots():
+            if s.n_bits == 0:
+                slots.append(WmSlotRx(s.slot_idx, 0, 0, (), 0.0, 0.0, 0.0))
+                continue
+            if marked:
+                llr = tuple(60 if b else -60 for b in s.bits)
+            else:
+                llr = tuple(int(v) for v in rng.choice([-60, 60], 4))
+            slots.append(WmSlotRx(s.slot_idx, 230, 4, llr, 130.0, 50.4, 0.0))
+        cues = [AnalogCue(i, 130.0, 50.4, 0.9, 50.0, 0.0, (0.0,) * 20, (0.0,) * 20)
+                for i in range(len(pcm_rx) // 160)]
+        return slots, cues
+
+
+class _Synth:
+    def __init__(self, clean):
+        self.clean = clean
+
+    def reconstruct(self, events, cues, pcm_rx, sr=16000, block_ok_mask=None):
+        assert len(events) > 0 and block_ok_mask is not None
+        c = self.clean[:len(pcm_rx)]
+        return (0.95 * c + 0.05 * np.asarray(pcm_rx)).astype(np.float32)
+
+
+def _fake_pipeline(clean):
+    fec = _Fec()
+    holder = {}
+    orig = fec.encode_slots
+
+    def enc(payload, mask, bps=4):
+        holder["slots"] = orig(payload, mask, bps)
+        return holder["slots"]
+
+    fec.encode_slots = enc
+    return Pipeline(frontend=_Frontend(), fec=fec, embedder=_Embedder(),
+                    demod=_Demod(lambda: holder["slots"]), synth=_Synth(clean))
+
+
+def test_c7_runner_end_to_end_with_fake_components(tmp_path):
+    pytest.importorskip("pystoi")
+    pytest.importorskip("pesq")
+    pytest.importorskip("soundfile")
+    x = _speechlike(3.0)
+    spec = SweepSpec(name="fake", snrs=(-6.0, 0.0, 6.0, 100.0), cfos=(50.0,), filters=("none",),
+                     listen_snrs=(0.0,))
+    out = str(tmp_path / "rep")
+    rep = run(spec, _fake_pipeline(x), corpus=[("synth", x)], out_dir=out, listen_clips=1)
+    assert rep["n_errors"] == 0, [p["errors"] for p in rep["points"]]
+    assert len(rep["points"]) == 4
+    cond = "none|none|cfo+50"
+    cur = rep["curves"][cond]
+    assert cur["snr_db"] == [-6.0, 0.0, 6.0, 100.0]
+    assert all(b > r for b, r in zip(cur["stoi_boosted"][:3], cur["stoi_raw"][:3]))
+    g = rep["snr_gain"][cond]["stoi70"]
+    assert g["boosted"]["bound"] == "below_grid"
+    p0 = [p for p in rep["points"] if p["channel"]["snr_db"] == 0.0][0]
+    assert p0["metrics"]["raw_slot_ber"] == 0.0
+    assert p0["metrics"]["post_fec_bler"] == 0.0
+    assert p0["metrics"]["cfo_err_hz"] == pytest.approx(0.4)
+    assert p0["legacy"]["stoi"] is not None
+    assert rep["far"]["trials"] > 0 and rep["far"]["rate"] is not None
+    assert rep["gates"]["M2"]["values"]["post_fec_bler"] is None   # no crystal point in this sweep
+    files = rep["listening"][0]["files"]
+    assert set(files) == {"original", "raw", "legacy_marked", "boosted"}
+    for f in files.values():
+        assert os.path.isfile(os.path.join(out, f))
+    page = open(os.path.join(out, "index.html")).read()
+    assert "<svg" in page and "Nascosto boosted" in page and "<audio" in page
+    # deterministic: a second run writes the same bytes
+    out2 = str(tmp_path / "rep2")
+    rep2 = run(spec, _fake_pipeline(x), corpus=[("synth", x)], out_dir=out2, listen_clips=1)
+    assert dumps_report(rep) == dumps_report(rep2)
+    assert open(os.path.join(out, "report.json")).read() == open(os.path.join(out2, "report.json")).read()
+
+
+def test_c7_runner_raw_baseline_only_reports_skips():
+    pytest.importorskip("pystoi")
+    x = _speechlike(2.0)
+    rep = run(SweepSpec(name="raw", snrs=(0.0, 100.0)), corpus=[("synth", x)])
+    assert rep["n_errors"] == 0
+    assert rep["points"][0]["metrics"]["stoi_boosted"] is None
+    assert {g["status"] for g in rep["gates"].values()} == {"skipped"}
+
+
+def test_c7_cli_smoke_on_real_corpus(tmp_path):
+    pytest.importorskip("pystoi")
+    pytest.importorskip("soundfile")
+    from nascosto.c7_eval.__main__ import main
+    out = str(tmp_path / "smoke")
+    assert main(["--sweep", "smoke", "--out", out, "--max-clips", "1", "--max-seconds", "2",
+                 "-q", "--no-audio"]) == 0
+    rep = json.load(open(os.path.join(out, "report.json")))
+    assert rep["clips"] == ["female_libri198"]
+    assert rep["sweep"]["max_seconds"] == 2.0

@@ -9,9 +9,11 @@ on:
     # workflow builds or tests; they have their own light workflow (watermark.yml). The pages'
     # HTML (docs/*.html) isn't built or tested here either; the scripts and .wasm they load are.
     # Nor is any Markdown (READMEs, docs/*.md, the course, CHANGELOG.md): no build or test reads it.
+    # nascosto/ is Python that builds on nothing here; it has its own workflow (nascosto.yml).
     # One path per line.
     paths-ignore:
       - 'watermark/**'
+      - 'nascosto/**'
       - '**.md'
       - 'docs/*.html'
       - 'docs/watermark.js'
