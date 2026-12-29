@@ -1,0 +1,101 @@
+# C6: hybrid speech reconstructor
+
+`HybridSynth().reconstruct(events, cues, pcm_rx)` (the frozen `HybridSynth` protocol) turns decoded
+phonemes, C5's 10 ms analog cues and the received SSB audio into boosted 16 kHz speech.
+
+| file | what |
+| --- | --- |
+| `synth.py` | `HybridSynth`, `C6Config`: fusion, synthesis, analog switch |
+| `stts_drive.py` | SottoTTS Sotto-Sweet (`tts/stts_ref.py`) with durations given from outside (bit-exact with the reference at its own durations) |
+| `sotto_raw.py` | ctypes binding to sotto's fixed-point raw-parameter synthesiser (`sotto_dec_synth_raw`, the one `c/tts/stts_cli` plays); compiled on first use into `_build/` |
+| `analysis.py` | sotto-scale analysis on the cue grid (YIN pitch, harmonic powers, rate-K envelope) |
+| `cues.py` | stand-in `AnalogCue` extractor until C5 lands (noise-subtracted harmonic powers; pitch from the caller, with C5-gate errors from `degrade_pitch`) |
+| `denoise.py` | decision-directed Wiener filter for the analog path |
+| `align.py` | stand-in oracle aligner until C1's: the voice reads the text, DTW onto the real audio (10 ms median boundary error on a known-truth test) |
+| `gate.py` | offline corpus gate and the coarser-phoneme study (needs an ASR) |
+
+## How it works
+
+Per 10 ms frame: the events become tokens with frame counts on the 20 ms grid and the voice renders
+pitch, energy, voicing and the 20-band envelope with those durations. The cue envelope replaces the
+voice's band by band, weighted by `rk_snr_db` (logistic, half weight at 0 dB); outside 300-2700 Hz
+the voice fills in. Pitch follows confident cue frames, else the voice's contour moved to the
+talker's register. Energy follows the cue where the frame SNR allows. sotto's synthesiser plays the
+result. The whole call then goes either to that synthesis or to the Wiener-denoised analog audio,
+picked by the call's SNR (about 8 dB, where the two cross in WER), and switches only on a large,
+lasting change (hysteresis 4/12 dB, 3 s dwell) with a 40 ms crossfade. A half-and-half blend is
+two renderings of the same words at once (WER 26% at +10 dB against 7-10% for either), and one
+switch mid-sentence cost the recogniser the rest of the sentence on some clips. Missing phonemes
+(`block_ok_mask` false, no events, `conf_q8` < 64) fall back to analog, never to silence.
+
+Cue scales (agreed with C5): `rk_db` at `sim/vocoder_lab.KFREQ` from harmonic amplitudes on the
+int16 scale, mean removed; `energy_db` = 10 log10(sum A^2) after noise subtraction; frame k centred
+at sample 160k + 80; bands outside the passband read `rk_snr_db` = -20.
+
+## Results (stand-in channel, cues and aligner)
+
+8 LibriSpeech clips (7 with C7's LibriSpeech text, `female_libri198` against the recogniser's
+clean transcript), oracle phonemes, ASR Parakeet-TDT 0.6B v2 (int8, sherpa-onnx), espeak-ng
+spelling. Channel: 300-2700 Hz band-pass, in-band AWGN against mean TX power (C4's `snr_db`).
+
+| SNR | STOI raw | STOI boosted | WER raw | WER boosted |
+| --- | --- | --- | --- | --- |
+| -6 dB | 0.477 | 0.597 | 91.0% | 6.3% |
+| -3 dB | 0.525 | 0.615 | 73.9% | 7.3% |
+| 0 dB | 0.576 | 0.631 | 40.3% | 9.4% |
+| +3 dB | 0.627 | 0.646 | 21.8% | 9.2% |
+| +6 dB | 0.675 | 0.658 | 13.6% | 9.6% |
+| +10 dB | 0.733 | 0.737 | 8.4% | 9.2% |
+| +15 dB | 0.788 | 0.787 | 6.1% | 5.2% |
+| +30 dB | 0.855 | 0.854 | 4.6% | 4.4% |
+
+- **WER gate (<= 10% at 0 and -3 dB): met** with oracle phonemes. Raw SSB crosses 15% WER near
+  +5 dB; boosted stays under 10% down to -6 dB, so the WER gain is more than 11 dB.
+- **STOI gate (>= 0.78): not met** (0.61-0.63). The ceiling is the parametric synthesiser, not the
+  phonemes: sotto resynthesis of the *clean* clips with clean parameters scores 0.85, and C6 fed
+  clean oracle cues at 0 dB scores 0.77. With noisy cues the band envelopes are the loss (clean
+  `rk` alone lifts 0.57 to 0.69 on 4 clips). STOI also never rewards the phonemes' main gift:
+  speech rendered from phoneme ids at the voice's own pace has WER 6% and STOI 0.32, because STOI
+  needs the talker's exact timing. `tests/test_c6_synth.py::test_spec_gate_stoi` is an xfail.
+- C7's synthesized phrases (Flite and eSpeak voices only): 0 dB STOI 0.644 -> 0.673, WER 92.9% ->
+  30.3% (the recogniser scores 21.5% on these voices clean).
+- Adding the voice's out-of-band bands to the analog path lifted STOI by 0.03 but cost 8 WER
+  points, so it is off (`oob_fill`).
+
+## Fewer or coarser phonemes (0 dB, -3 dB)
+
+The corpus averages 11.7 phonemes and 18.3 tokens per second (with stress marks and word spaces).
+Unigram entropy 4.6 bits per token (85 bps), bigram about 2.7 bits on this small corpus (50 bps,
+optimistic); durations on a 40 ms grid about 1.7 bits per token (32 bps).
+
+| what is sent | STOI 0 / -3 dB | WER 0 / -3 dB |
+| --- | --- | --- |
+| everything, oracle timing | 0.631 / 0.615 | 9.4% / 7.3% |
+| timing on a 40 ms grid | 0.626 / 0.608 | 10.4% / 9.2% |
+| timing on a 60 ms grid | 0.618 / 0.601 | 15.4% / 14.0% |
+| timing on an 80 ms grid | 0.599 / 0.583 | 28.6% / 26.9% |
+| no stress marks | 0.586 / 0.568 | 11.6% / 12.1% |
+| no stress, spaces or punctuation | 0.577 / 0.559 | 24.5% / 23.2% |
+| vowels merged to 6 | 0.613 / 0.597 | 26.2% / 21.3% |
+| vowels to 6 + voicing pairs merged | 0.599 / 0.582 | 24.9% / 21.9% |
+| 10% of phonemes erased | 0.598 / 0.578 | 33.4% / 29.4% |
+| 20% of phonemes erased | 0.560 / 0.536 | 63.2% / 61.8% |
+| 10% of 1 s blocks lost | 0.606 / 0.585 | 21.8% / 21.7% |
+| 25% of 1 s blocks lost | 0.581 / 0.548 | 48.5% / 56.5% |
+| ids only, timed at RX by warping the voice onto the noisy audio | 0.508 / 0.465 | 7.2% / 5.5% |
+| ids only, the voice's own timing | 0.322 / 0.298 | 6.4% / 6.0% |
+
+What it says for the link budget: the phoneme identities carry the intelligibility; durations buy
+STOI (time alignment with the talker), not words. Sending ids alone (with stress and spaces) keeps
+WER at 6-7%, and the receiver can recover usable timing from the analog audio. If durations are
+sent, 40 ms steps are nearly free and 80 ms steps are not. The inventory should not be merged.
+Erasures are the expensive failure: 10% of phonemes lost costs more than dropping all timing, so
+spare bits are better spent on FEC than on durations.
+
+## Running
+
+    python -m pytest -q nascosto/tests/test_c6_synth.py      # ~7 s, no ASR
+    python -m nascosto.c6_synth.gate --espeak --asr parakeet:DIR --snrs -3 0 [--experiments] [--corpus synth]
+
+To do when C1 and C5 land: swap `align.py` for C1's aligner and `cues.py` for C5's demodulator in
+the gate, and re-tune the band and energy weights (`rk_snr_mid`, `en_snr_mid`) on C5's real cues.
