@@ -40,8 +40,8 @@ or record a take by hand; words land about 2 s off otherwise.
 
 Phonemes come from one of:
 
-- **Typed words**: type what you said in the Codec tab. The words are spread over the speech in the take by SottoTTS's expected word lengths, and C6's aligner lines them up on receive. No model needed.
-- **C1's recognizer**: ZIPA small CTC, as in [c1_phoneme/README.md](../c1_phoneme/README.md). Point the Codec tab at the unpacked `sherpa-onnx-zipa-small-crctc-…` folder; it needs `pip install sherpa-onnx kaldi_native_fbank`. The model stays loaded between takes.
+- **Typed words**: type what you said in the box beside Encode (Encode asks for it if it's empty). The words are spread over the speech in the take by SottoTTS's expected word lengths, and C6's aligner lines them up on receive. No model needed.
+- **C1's recognizer**: hears the words itself, so nothing is typed. Press `Get the recognizer` beside Encode once: it downloads the ZIPA small CTC model (57 MB, CC BY 4.0, checked against a pinned SHA-256) and, if this Python lacks them, `onnxruntime` and `kaldi-native-fbank` (about 30 MB, needs pip), then switches to it. Everything goes under `~/.local/share/nascosto-studio/`; delete that folder's `models/` and `python-3.x/` to undo it. A model you already have works too: point the Codec tab at its folder. Words it isn't sure of go out spelled as phones. The model stays loaded between takes.
 - **Test pattern** (stand-in only): known bytes, so Decode can count how many blocks came back right.
 
 Decoding takes about 1.3 s of CPU a second of audio and runs in the background.
@@ -100,6 +100,7 @@ or a virtual environment with `pip install -r nascosto/studio/requirements.txt`.
 | `session.py` | The workflow with no window: record, encode, send (PTT, watchdog, log), receive, decode, simulate |
 | `codec.py` | `PipelineCodec`, `StandInCodec`, `PassthroughCodec` |
 | `audio/` | `pipewire.py`, `loopback.py`, `sounddev.py` behind one interface (`base.py`), all 16 kHz mono float32 |
+| `recognizer.py` | Downloads C1's recognizer |
 | `ptt.py` | `NullPtt`, `RigctlNetPtt` and the band guard |
 | `config.py`, `take.py` | Settings and takes |
 | `gui/` | The PySide6 window and waveform view |

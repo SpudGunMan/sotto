@@ -100,7 +100,7 @@ def test_pipeline_needs_words_or_model(fake_pipeline):
     with pytest.raises(K.CodecError, match="type what was said"):
         c.encode(speechlike())
     c = K.PipelineCodec(phonemes="c1", c1_model_dir="")
-    with pytest.raises(K.CodecError, match="ZIPA"):
+    with pytest.raises(K.CodecError, match="Get the recognizer"):
         c.encode(speechlike())
 
 
