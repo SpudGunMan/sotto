@@ -20,6 +20,8 @@ class Take:
 
     def __post_init__(self):
         self.pcm = np.ascontiguousarray(np.asarray(self.pcm, np.float32).reshape(-1))
+        if not np.isfinite(self.pcm).all():
+            self.pcm = np.nan_to_num(self.pcm, nan=0.0, posinf=0.0, neginf=0.0)
 
     @property
     def seconds(self) -> float:

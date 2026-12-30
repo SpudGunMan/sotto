@@ -37,6 +37,16 @@ def available(pw_cat: str = "pw-cat") -> bool:
     return shutil.which(pw_cat) is not None and shutil.which("pw-dump") is not None
 
 
+def takes_raw(pw_cat: str = "pw-cat") -> bool:
+    """Whether this pw-cat has --raw. From PipeWire 1.4 on, "-" means a sound file (AU on the way
+    out) unless --raw is given; before that it always meant bare samples and there was no --raw."""
+    try:
+        r = subprocess.run([pw_cat, "--help"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "--raw" in r.stdout + r.stderr
+
+
 def parse_dump(dump: list[dict]) -> tuple[list[Device], list[Device]]:
     """Inputs and outputs from pw-dump's JSON."""
     ins: list[Device] = []
@@ -162,6 +172,7 @@ class PipeWireBackend(AudioBackend):
     def __init__(self, pw_cat: str = "pw-cat", pw_dump: str = "pw-dump", latency: str = "40ms"):
         self.pw_cat, self.pw_dump, self.latency = pw_cat, pw_dump, latency
         self._cache: tuple[list[Device], list[Device]] | None = None
+        self._raw: bool | None = None
 
     def refresh(self) -> None:
         out = subprocess.run([self.pw_dump], capture_output=True, text=True, timeout=10)
@@ -182,7 +193,9 @@ class PipeWireBackend(AudioBackend):
         return list(self._lists()[1])
 
     def _common(self) -> list[str]:
-        return [
+        if self._raw is None:
+            self._raw = takes_raw(self.pw_cat)
+        return (["--raw"] if self._raw else []) + [
             "--rate",
             str(SR),
             "--channels",

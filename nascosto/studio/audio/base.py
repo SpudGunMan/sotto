@@ -34,6 +34,7 @@ class Capture:
         self._max = int(max_s * SR)
         self._lock = threading.Lock()
         self.error: str | None = None
+        self.bad_samples = 0             # NaN or infinite samples replaced by silence
         self.peak = 0.0                  # of the latest block, for a level meter
         self.running = True
 
@@ -41,6 +42,9 @@ class Capture:
         block = np.asarray(block, np.float32).reshape(-1)
         if not len(block):
             return
+        if not np.isfinite(block).all():   # never let a bad sample into a take
+            self.bad_samples += int(np.count_nonzero(~np.isfinite(block)))
+            block = np.nan_to_num(block, nan=0.0, posinf=0.0, neginf=0.0)
         with self._lock:
             self._blocks.append(block)
             self._n += len(block)

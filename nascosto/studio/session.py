@@ -125,6 +125,12 @@ class Session:
     def device(self, kind: str, setting: str):
         return self.backend.find(getattr(self.settings.audio, setting), kind)
 
+    def _report(self, cap: Capture) -> None:
+        if cap.error:
+            self.log(cap.error)
+        if cap.bad_samples:
+            self.log(f"warning: {cap.bad_samples} samples from the device weren't numbers, silenced")
+
     # ------------------------------------------------------------ record (push to record)
     def start_recording(self, on_block=None) -> Capture:
         if self._rec is not None:
@@ -142,14 +148,15 @@ class Session:
             return None
         cap, self._rec = self._rec, None
         pcm = cap.stop()
-        if cap.error:
-            self.log(cap.error)
+        self._report(cap)
         if not len(pcm):
             self.log("nothing was recorded")
             return None
         t = Take(pcm, "recorded")
         self.set_take("recorded", t)
         self.log(f"recorded {t.seconds:.1f} s, peak {t.peak:.2f}")
+        if t.peak == 0:
+            self.log("warning: only silence came in: check the input device and that it isn't muted")
         return t
 
     def set_take(self, key: str, take: Take | None) -> None:
@@ -241,8 +248,7 @@ class Session:
             return None
         cap, self._rx = self._rx, None
         pcm = cap.stop()
-        if cap.error:
-            self.log(cap.error)
+        self._report(cap)
         if not len(pcm):
             self.log("nothing was received")
             return None
@@ -250,6 +256,8 @@ class Session:
         self.set_take("received", t)
         self.rx_starts_at_s = float(starts_at_s or 0.0)
         self.log(f"received {t.seconds:.1f} s, peak {t.peak:.2f}")
+        if t.peak == 0:
+            self.log("warning: only silence came in: check the input device and that it isn't muted")
         return t
 
     # ------------------------------------------------------------ send

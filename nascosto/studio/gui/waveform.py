@@ -31,7 +31,8 @@ class WaveformView(QWidget):
         self.marker_s: float | None = None  # a vertical marker (where the message starts)
 
     def set_pcm(self, pcm: np.ndarray | None, marks: Sequence[bool] = ()) -> None:
-        self.pcm = np.zeros(0, np.float32) if pcm is None else np.asarray(pcm, np.float32)
+        self.pcm = np.zeros(0, np.float32) if pcm is None else np.nan_to_num(
+            np.asarray(pcm, np.float32), nan=0.0, posinf=0.0, neginf=0.0)
         self.marks = list(marks or ())
         self.update()
 
@@ -55,13 +56,18 @@ class WaveformView(QWidget):
 
     def paintEvent(self, _):
         p = QPainter(self)
+        try:
+            self._paint(p)
+        finally:
+            p.end()                          # a painter left open stops every later repaint
+
+    def _paint(self, p: QPainter):
         w, h = self.width(), self.height()
         p.fillRect(0, 0, w, h, QColor("#101418"))
         mid = h / 2
         if not len(self.pcm):
             p.setPen(QColor("#7a8590"))
             p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, self.placeholder)
-            p.end()
             return
         total = self._width_s()
         px_per_s = w / total
@@ -98,4 +104,3 @@ class WaveformView(QWidget):
         peak = float(np.max(np.abs(self.pcm)))
         p.setPen(QColor("#ff6060") if peak >= 0.99 else QColor("#9aa5b0"))
         p.drawText(6, 14, f"{self.seconds():.1f} s   peak {peak:.2f}" + ("  CLIPPED" if peak >= 0.99 else ""))
-        p.end()

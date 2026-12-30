@@ -101,6 +101,15 @@ def test_send_needs_transmit_enabled_with_rigctl(app, win):
     assert "keys the radio" in win.send_btn.text()
 
 
+def test_waveform_survives_bad_samples(app):
+    from nascosto.studio.gui.waveform import WaveformView
+    w = WaveformView()
+    w.resize(200, 80)
+    w.set_pcm(np.array([0.1, np.nan, np.inf, -0.2] * 100, np.float32))
+    assert not w.grab().isNull()
+    assert np.isfinite(w.pcm).all()
+
+
 def test_settings_saved_without_transmit(app, win, tmp_path):
     win.tx_enabled.setChecked(True)
     win.snr.setValue(-2.0)

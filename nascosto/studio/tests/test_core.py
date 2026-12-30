@@ -276,6 +276,29 @@ def test_pipewire_commands():
     assert "--target" not in b.play_cmd(None)
 
 
+@pytest.mark.parametrize("has_raw", [
+    True,
+    False,
+])
+def test_pw_cat_asked_for_bare_samples(tmp_path, has_raw):
+    """PipeWire 1.4's pw-cat writes an AU file to "-" without --raw, and its header read as samples
+    holds a NaN. Older ones don't know --raw and refuse it."""
+    exe = tmp_path / "pw-cat"
+    exe.write_text("#!/bin/sh\necho '  -a, --raw   RAW mode'\n" if has_raw else "#!/bin/sh\necho '  -r, --record'\n")
+    exe.chmod(0o755)
+    b = PipeWireBackend(pw_cat=str(exe))
+    assert ("--raw" in b.capture_cmd(None)) is has_raw
+    assert ("--raw" in b.play_cmd(None)) is has_raw
+
+
+def test_bad_samples_never_reach_a_take():
+    cap = Capture()
+    cap.push(np.array([0.1, np.nan, np.inf, -0.2], np.float32))
+    assert cap.bad_samples == 2
+    assert np.allclose(cap.stop(), [0.1, 0, 0, -0.2])
+    assert np.isfinite(Take(np.array([np.nan, 1.0])).pcm).all()
+
+
 def test_wav_header_skipped():
     import struct
     body = np.arange(8, dtype="<f4").tobytes()
@@ -302,6 +325,8 @@ def test_pipewire_live_round_trip():
     pb.wait(5)
     time.sleep(0.3)
     x = cap.stop()
+    assert pb.error is None and cap.error is None
+    assert cap.bad_samples == 0
     assert len(x) > SR * 0.8
     assert np.max(np.abs(x)) > 0.1
 
