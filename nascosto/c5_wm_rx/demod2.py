@@ -163,7 +163,7 @@ class Slot:
 class Demod2:
     """Reads layout version 2 from a Track (tracker.track of the received audio)."""
 
-    def __init__(self, T: Track, p: Params2 | None = None):
+    def __init__(self, T: Track, p: Params2 | None = None, sigma: float | None = None):
         self.T = T
         self.p = p or Params2()
         n = len(T.xa)
@@ -186,7 +186,11 @@ class Demod2:
         wss = np.sum(np.hanning(WIN) ** 2)
         fr = np.arange(len(T.N)) * T.dbin
         kz = 4.0 / (SR * wss) * FS * np.sum(W ** 2)
-        self._nz = lambda f: np.interp(f, fr, T.N) * kz
+        if sigma is not None and sigma > 0:
+            nz_hiss = 2.0 * (float(sigma) ** 2) * float(np.sum(W ** 2))
+            self._nz = lambda f: np.minimum(np.interp(f, fr, T.N) * kz, nz_hiss * 2.0)
+        else:
+            self._nz = lambda f: np.interp(f, fr, T.N) * kz
         vg = T.vprob > self.p.vgate
         self._vcum = np.concatenate([[0], np.cumsum(np.repeat(vg, HOP))])
         if len(self._vcum) < n + 1:
