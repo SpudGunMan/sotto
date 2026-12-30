@@ -254,17 +254,22 @@ def main(argv=None):
         "oracle",
         "c1-oracle",
         "c1-ctc",
+        "c1-word",
     ), default="oracle",
                     help="oracle: align.py; c1-oracle: C1's OracleFrontend; c1-ctc: C1's CtcPhones on the clean TX "
-                         "audio (needs --zipa)")
+                         "audio (needs --zipa); c1-word: C1's WordCodec with sparse timing anchors")
     ap.add_argument("--timing", choices=(
         "15ms",
         "60ms",
         "120ms",
         "none",
     ), default="15ms",
-                    help="C1 packer timing for the c1 phoneme sources; none: C6 times the phonemes at RX by "
-                         "warping the voice onto the noisy audio")
+                    help="C1 packer timing for the c1 phoneme sources; none: C6 times the phonemes at RX via "
+                         "production cue-weighted alignment")
+    ap.add_argument("--packet-bytes", type=int, default=None,
+                    help="Optional standalone packet size in bytes (e.g. 16) for c1-word / c1-*")
+    ap.add_argument("--anchor-ms", type=int, default=800,
+                    help="Sparse anchor spacing in ms for c1-word (default 800; 0 = start/end only)")
     ap.add_argument("--zipa", help="folder of sherpa-onnx-zipa-small-crctc-multi-lang-int8 for c1-ctc")
     ap.add_argument("--channel", choices=(
         "standin",
@@ -287,10 +292,29 @@ def main(argv=None):
             text = asr(x)
         if a.phonemes == "oracle":
             ev = AL.align(x, text, espeak=a.espeak)
+        elif a.phonemes == "c1-word":
+            from nascosto.c1_phoneme import WordCodec, reference_events
+            from nascosto.c1_phoneme import oracle as c1o
+            wc = WordCodec(
+                packet_bytes=a.packet_bytes,
+                anchor_interval_ms=a.anchor_ms if a.anchor_ms > 0 else None,
+                espeak=True,
+            )
+            refs = reference_events()
+            ct = c1o.corpus_text()["clips"]
+            if cid in refs and cid in ct:
+                # Extract real word timings from reference_events() aligned with corpus_text
+                src_ev = refs[cid]
+                payload = wc.pack(src_ev)
+            else:
+                src_ev = AL.align(x, text, espeak=True)
+                payload = wc.pack(src_ev)
+            ev = wc.unpack(payload)
+            print(f"  {cid}: {len(payload) * 8 / (len(x) / 16000):.1f} bps ({len(payload)} B)", flush=True)
         else:
             from nascosto.c1_phoneme.codec import TokenCodec
             from nascosto.c1_phoneme.frontend import OracleFrontend, SpeechFrontend
-            codec = TokenCodec(timing=a.timing)
+            codec = TokenCodec(timing=a.timing, packet_bytes=a.packet_bytes)
             if a.phonemes == "c1-oracle":
                 from nascosto.c1_phoneme import oracle as c1o
                 ct = c1o.corpus_text()               # C1's own text and pronunciations for the corpus clips
@@ -331,9 +355,8 @@ def main(argv=None):
                     f0, vp = C.degrade_pitch(an["f0"], an["voiced_prob"], seed=1)
                     cs = C.extract(z, f0, vp)
                 e2 = ev if fn is None else fn(ev, z)
-                if a.phonemes != "oracle" and a.timing == "none":
-                    e2 = _rx_timing(e2, z)
-                y = HybridSynth(C6Config()).reconstruct(e2, cs, z)
+                rx_mode = "always" if (a.phonemes in ("c1-oracle", "c1-ctc") and a.timing == "none") else "auto"
+                y = HybridSynth(C6Config(rx_align=rx_mode)).reconstruct(e2, cs, z)
                 s_raw.append(stoi(x, z, 16000))
                 s_b.append(stoi(x, y, 16000))
                 if asr:

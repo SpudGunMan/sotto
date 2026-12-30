@@ -28,6 +28,7 @@ from scipy.signal import butter, sosfiltfilt
 from nascosto.contracts import N_RK_BANDS, AnalogCue, PhonemeEvent
 from tts import stts_ref as R
 
+from . import align as AL
 from . import analysis as A
 from . import denoise
 from . import sotto_raw
@@ -78,6 +79,7 @@ class C6Config:
     conf_min_q8: int = 64          # events below this confidence count as missing
     adapt_envelope: bool = False   # per-band talker bias from cues (hurt with noisy cues: off)
     oob_fill: float = 0.0          # synth outside the SSB passband added to the analog path (STOI +0.03, but WER +8 points: off)
+    rx_align: str = "auto"         # RX cue-weighted alignment: "auto" (sparse-anchored events), "always", or "off"
 
 
 def events_to_frames(events: Sequence[PhonemeEvent], n20: int):
@@ -359,8 +361,14 @@ class HybridSynth:
         n16 = len(x)
         n10 = A.n_frames(n16)
         events = list(events)
+        cues_list = list(cues)
+        if events and cues_list and (
+            cfg.rx_align == "always"
+            or (cfg.rx_align == "auto" and AL.is_sparse_anchored(events))
+        ):
+            events = AL.align_to_cues(events, cues_list, n10, voice=cfg.voice)
         phon_ok = _mask_per_frame(block_ok_mask, events, n10)
-        f0, en, rk, voiced, have, snr = self.fuse(events, list(cues), n10, phon_ok)
+        f0, en, rk, voiced, have, snr = self.fuse(events, cues_list, n10, phon_ok)
         syn = self.play(f0, en, rk, voiced, n16)
         ana, *_ = denoise.wiener(x)
         lt = self.long_term_snr(cues, n10)

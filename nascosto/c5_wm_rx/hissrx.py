@@ -28,6 +28,7 @@ SPDX-License-Identifier: MIT
 from __future__ import annotations
 
 import numpy as np
+from scipy import signal
 
 from nascosto.c3_wm_tx.hiss import (
     BITS,
@@ -63,6 +64,10 @@ class HissParams:
     candidates = 12            # the strongest this many are checked over the whole clip
     span = 64                  # slots the known cells are added in step over while searching
     phase_win = 61             # slots the carrier phase is smoothed over (about 2 s)
+    fading = "auto"            # "auto" | True | False: sub-band time+freq carrier phase tracking
+    fading_win_t = 41          # slots for sub-band fading time smoother
+    fading_win_f = 25          # tones for sub-band fading frequency smoother
+    fading_auto_margin = 1.02  # LOO pilot coherence ratio required to enable sub-band in "auto" mode
     static_pct_ratio = 0.8     # the 5th percentile of slot level over the static's own level
     gain = 1.4                 # on the LLRs, after C3's scaling to nats: C3's known-cell rule reads them
                                # 1.4 to 1.5 times too weak (best for a code that believes them, 8 clips)
@@ -217,6 +222,32 @@ class HissReader:
                 best = (float(q[0]), int(st), float(df + r[0]))
         return best[1], best[2]
 
+    def _decode_cells(self, c: np.ndarray, e: np.ndarray, g: np.ndarray,
+                      rows: np.ndarray, h: np.ndarray):
+        """Carrier phase tracking (wideband or sub-band fading with LOO auto-selection) + LLR scaling."""
+        p = self.p
+        s2 = self.s2
+        n = len(c)
+        known = KNOWN[rows]
+        c = c * np.conj(PN[rows])
+        xh = np.where(known, c, 0) * h
+        u, c_loo, fading_active = _carrier_phase_and_trust(xh, known, p)
+        u_unit = u / (np.abs(u) + 1e-20)
+        if u_unit.ndim == 1:
+            u_unit = u_unit[:, None]
+        c = c * h * np.conj(u_unit)
+        # to nats, as if the expected loudness were right; then by how far the known cells bear it out (LOO-unbiased)
+        amp = g * ENERGY * np.sqrt(2 / N_TONES)
+        w_exp = amp * g / (s2 + e ** 2 / (e + 3 * s2))
+        trust = float(np.sum(c_loo[known]) / (np.sum(w_exp[known]) + 1e-20))
+        c = c * 2 ** 1.5 * ENERGY * np.sqrt(2 / N_TONES) * np.clip(trust, 0.02, 1.5) * p.gain
+        v = c[~known].reshape(n, -1)                                    # data tones, lowest first
+        L = np.stack([v.real, v.imag], -1).reshape(n, BITS)
+        if p.erase_nats:
+            L[np.abs(L) < p.erase_nats] = 0.0
+        self.cells, self.known = c, known
+        return L, u, trust, fading_active
+
     def read(self, pcm: np.ndarray, df_hint: float | None = None):
         """-> (LLRs in nats [received slots, 120], first slot's start sample in pcm, info).
         Received slot r covers samples start + 512 r on; its pattern row is (pattern_row + r) mod 64."""
@@ -228,7 +259,7 @@ class HissReader:
         band = Loudness.BAND
         lev = np.convolve(np.convolve(y, band, "same") ** 2, np.ones(1024) / 1024, "same")[SLOT // 2::SLOT]
         self.sigma = sigma = float(np.sqrt(np.percentile(lev, 5) / np.sum(band ** 2) / p.static_pct_ratio))
-        self.s2 = s2 = 4 * sigma ** 2 * ENERGY + 1e-20
+        self.s2 = 4 * sigma ** 2 * ENERGY + 1e-20
         self.y, self._gains = y, {}
         start, p0, df, peak = self.acquire(a, n, df_hint)
         start, df = self.refine(a, start, p0, df, n)
@@ -239,26 +270,228 @@ class HissReader:
         rows = (p0 + np.arange(n)) % PERIOD
         known = KNOWN[rows]
         c, e, g = self.weighed(a, y, df, start, n)
-        c = c * np.conj(PN[rows])
-        x = np.where(known, c, 0)
+        x = np.where(known, c * np.conj(PN[rows]), 0)
         # filters: one delay and one bend for the clip; then the carrier phase as it moves
         k = np.hanning(p.phase_win + 2)[1:-1]
-        h = max((bend(t, d) for t in np.arange(-1, 6.1, 0.5) * 1e-3 for d in np.arange(-1.5, 1.51, 0.25) * 1e-3),
-                key=lambda h: np.sum(np.abs(np.convolve(x @ h, k, "same")[::max(p.phase_win // 4, 1)]) ** 2))
-        u = np.convolve((x * h).sum(1), k, "same")
-        c = c * h * np.conj(u / (np.abs(u) + 1e-20))[:, None]
-        # to nats, as if the expected loudness were right; then by how far the known cells bear it out (C3's rule)
-        amp = g * ENERGY * np.sqrt(2 / N_TONES)
-        trust = np.sum(c.real[known]) / (np.sum((amp * g / (s2 + e ** 2 / (e + 3 * s2)))[known]) + 1e-20)
-        c = c * 2 ** 1.5 * ENERGY * np.sqrt(2 / N_TONES) * np.clip(trust, 0.02, 1.5) * p.gain
-        v = c[~known].reshape(n, -1)                                    # data tones, lowest first
-        L = np.stack([v.real, v.imag], -1).reshape(n, BITS)
-        if p.erase_nats:
-            L[np.abs(L) < p.erase_nats] = 0.0
+        tau, delay, h = max(
+            ((t, d, bend(t, d))
+             for t in np.arange(-1, 6.1, 0.5) * 1e-3
+             for d in np.arange(-1.5, 1.51, 0.25) * 1e-3),
+            key=lambda item: np.sum(np.abs(np.convolve(x @ item[2], k, "same")[::max(p.phase_win // 4, 1)]) ** 2),
+        )
+        L, u, trust, fading_active = self._decode_cells(c, e, g, rows, h)
         self.info = {"start": int(start), "pattern_row": int(p0), "df": float(df), "acq_peak": float(peak),
-                     "sigma": sigma, "trust": float(trust)}
-        self.cells, self.known = c, known
+                     "sigma": sigma, "trust": float(trust), "fading_active": bool(fading_active),
+                     "tau": float(tau), "delay": float(delay), "h": h, "g": g, "u": u}
         return L, int(start), self.info
+
+    def read_locked(self, pcm: np.ndarray, lock_info: dict):
+        """Fast Pass-2 cell correlation reusing Pass 1's lock (df, start, pattern_row, sigma, g, h).
+        Skips acquire()/refine() so voice-cleaned audio can be re-read in a fraction of a second."""
+        y = np.asarray(pcm, float)
+        start = int(lock_info["start"])
+        p0 = int(lock_info["pattern_row"])
+        df = float(lock_info["df"])
+        sigma = float(lock_info["sigma"])
+        g = np.asarray(lock_info["g"], float)
+        h = np.asarray(lock_info["h"], complex)
+        n = len(g)
+        self.sigma = sigma
+        self.s2 = s2 = 4 * sigma ** 2 * ENERGY + 1e-20
+        self.y, self._gains = y, {}
+        a = analytic(y)
+        c_raw = cells(a, df, start, n)
+        e = np.abs(c_raw) ** 2
+        c = c_raw * g / (s2 + e ** 2 / (e + 3 * s2))
+        rows = (p0 + np.arange(n)) % PERIOD
+        L, u, trust, fading_active = self._decode_cells(c, e, g, rows, h)
+        self.info = dict(lock_info)
+        self.info.update({"trust": float(trust), "fading_active": bool(fading_active), "u": u})
+        return L, start, self.info
+
+
+def _smooth_phase(xh: np.ndarray, win_t: int, win_f: int | None) -> tuple[np.ndarray, float]:
+    """Smooth complex pilot correlations over time (and optionally frequency). Returns (u, self_weight)."""
+    kt = np.hanning(win_t + 2)[1:-1]
+    if win_f is None:
+        u = np.convolve(xh.sum(1), kt, "same")[:, None]
+        self_w = float(kt[len(kt) // 2])
+    else:
+        wf = np.hanning(win_f + 2)[1:-1]
+        ut = np.stack([np.convolve(v, kt, "same") for v in xh.T], 1)
+        u = np.stack([np.convolve(v, wf, "same") for v in ut])
+        self_w = float(kt[len(kt) // 2] * wf[len(wf) // 2])
+    return u, self_w
+
+
+def _carrier_phase_and_trust(xh: np.ndarray, known: np.ndarray, p: HissParams):
+    """Select wideband vs sub-band carrier phase tracker via leave-one-out pilot coherence.
+    Returns (u [n] or [n, N_TONES], c_loo_real [n, N_TONES], fading_active)."""
+    mode = p.fading
+    if mode in (False, "none"):
+        uw, sw = _smooth_phase(xh, p.phase_win, None)
+        uw_loo = uw - sw * xh
+        cw_loo = (xh * np.conj(uw_loo / (np.abs(uw_loo) + 1e-20))).real
+        return uw[:, 0], cw_loo, False
+    if mode is True:
+        us, ss = _smooth_phase(xh, p.fading_win_t, p.fading_win_f)
+        us_loo = us - ss * xh
+        cs_loo = (xh * np.conj(us_loo / (np.abs(us_loo) + 1e-20))).real
+        return us, cs_loo, True
+    # "auto": compare out-of-sample (LOO) pilot real correlation of wideband vs sub-band
+    uw, sw = _smooth_phase(xh, p.phase_win, None)
+    uw_loo = uw - sw * xh
+    cw_loo = (xh * np.conj(uw_loo / (np.abs(uw_loo) + 1e-20))).real
+    sc_w = float(np.sum(cw_loo[known]))
+
+    us, ss = _smooth_phase(xh, p.fading_win_t, p.fading_win_f)
+    us_loo = us - ss * xh
+    cs_loo = (xh * np.conj(us_loo / (np.abs(us_loo) + 1e-20))).real
+    sc_s = float(np.sum(cs_loo[known]))
+
+    if sc_s > p.fading_auto_margin * sc_w and sc_s > 0.0:
+        return us, cs_loo, True
+    return uw[:, 0], cw_loo, False
+
+
+def has_hiss_lock(info: dict | None) -> bool:
+    """True when HissReader found a real hiss signal (strong acquisition peak and positive pilot trust)."""
+    if not info or "df" not in info or "start" not in info:
+        return False
+    return float(info.get("acq_peak", 0.0)) >= 2.9 and float(info.get("trust", 0.0)) > 0.05
+
+
+def bend_phase(f: np.ndarray, tau: float, delay: float) -> np.ndarray:
+    """Channel phase phi(f) in radians estimated by HissReader (inverse of bend(tau, delay))."""
+    f = np.asarray(f, float)
+    x = (f - 1500.0) / 1200.0
+    return -2.0 * np.pi * (tau * 1200.0 * x ** 3 / 3.0 + delay * (f - 1500.0))
+
+
+def reconstruct_pilots(n_samples: int, info: dict) -> np.ndarray:
+    """Reconstruct the 15 known hiss pilot tones per slot in the received audio."""
+    trust = float(np.clip(info.get("trust", 0.0), 0.0, 1.5))
+    if trust <= 0.0 or not all(k in info for k in ("g", "u", "h", "start", "pattern_row", "df")):
+        return np.zeros(n_samples, float)
+    start = int(info["start"])
+    p0 = int(info["pattern_row"])
+    df = float(info["df"])
+    h = np.asarray(info["h"], complex)
+    g = np.asarray(info["g"], float)
+    u = np.asarray(info["u"], complex)
+    n_slots = len(g)
+    if n_slots == 0:
+        return np.zeros(n_samples, float)
+    rows = (p0 + np.arange(n_slots)) % PERIOD
+    known = KNOWN[rows]                                             # [n_slots, N_TONES]
+    u_unit = u / (np.abs(u) + 1e-20)                                # [n_slots] or [n_slots, N_TONES]
+    if u_unit.ndim == 1:
+        u_unit = u_unit[:, None]
+    amp = (trust * np.sqrt(2.0 / N_TONES)) * g * PN[rows] * np.conj(h)[None, :] * u_unit
+    pad_l = max(0, -start)
+    need = pad_l + start + n_slots * SLOT + SYMBOL
+    buf_len = max(pad_l + n_samples, need)
+    acc = np.zeros(buf_len, complex)
+    tone_wf = np.conj(_REF)                                         # [N_TONES, SYMBOL]
+    sym_idx = np.arange(SYMBOL)[None, :]
+    for i in range(N_TONES):
+        rs = np.flatnonzero(known[:, i])
+        if not len(rs):
+            continue
+        # Pilots on a given tone occur every 5 slots (2560 > 768 samples), so symbols never overlap.
+        starts = pad_l + start + rs * SLOT + int(START[i])
+        acc[starts[:, None] + sym_idx] += amp[rs, i][:, None] * tone_wf[i][None, :]
+    a_out = acc[pad_l:pad_l + n_samples]
+    if df:
+        t = np.arange(n_samples)
+        a_out = a_out * np.exp(2j * np.pi * df * (t - start) / SR)
+    return np.real(a_out)
+
+
+def subtract_pilots(pcm: np.ndarray, info: dict | None) -> np.ndarray:
+    """Return pcm with the 15 known hiss pilot tones subtracted (no-op if no hiss lock)."""
+    x = np.asarray(pcm, float)
+    if not has_hiss_lock(info):
+        return x
+    return x - reconstruct_pilots(len(x), info)
+
+
+_SIC_DEC = signal.firwin(63, 3300.0, fs=SR)
+_SIC_VSMOOTH = np.hanning(161) / np.hanning(161).sum()
+
+
+def subtract_voice_harmonics(pcm: np.ndarray, info: dict | None, track,
+                             lp_ms: float = 64.0, snr_lo_db: float = 2.0,
+                             snr_hi_db: float = 6.0) -> np.ndarray:
+    """Subtract strong voiced speech harmonics from pcm to reduce co-channel voice-on-hiss
+    interference before Pass-2 hiss demodulation.
+
+    Estimates harmonic complex envelopes from pilot-subtracted audio (so known hiss pilots are
+    never cancelled) over a ~64 ms Hann smoother, applies a smooth SNR-gated Wiener weight so
+    weak/unvoiced bins are untouched, and returns a no-op if there is no hiss lock or voicing."""
+    x = np.asarray(pcm, float)
+    n = len(x)
+    if n < 256 or track is None or not has_hiss_lock(info):
+        return x
+    vprob = np.asarray(track.vprob, float)
+    f0 = np.asarray(track.f0, float)
+    f0v = np.where(vprob > 0.5, f0, np.nan)
+    ok = np.isfinite(f0v)
+    if int(ok.sum()) < 2:
+        return x
+
+    df = float(info["df"])
+    sigma = float(info["sigma"])
+    n8 = n // 2
+    t = np.arange(n) / SR
+    # Estimate voice harmonics on pilot-subtracted audio so we never cancel known hiss pilots
+    x_work = subtract_pilots(x, info)
+    xc = analytic(x_work) * np.exp(-2j * np.pi * df * t)
+    x8 = signal.fftconvolve(xc, _SIC_DEC, "same")[::2][:n8]
+
+    hop = 160
+    tc = np.arange(len(f0v)) * hop + hop // 2
+    f0_s = np.interp(np.arange(n), tc[ok], f0v[ok])
+    phi8 = (2.0 * np.pi * np.cumsum(f0_s) / SR)[::2][:n8]
+    f0_8 = f0_s[::2][:n8]
+
+    v8 = np.repeat(vprob > 0.5, hop // 2)[:n8].astype(float)
+    if len(v8) < n8:
+        v8 = np.concatenate([v8, np.zeros(n8 - len(v8))])
+    v8 = signal.fftconvolve(v8, _SIC_VSMOOTH, "same")
+    if not np.any(v8 > 0.3):
+        return x
+
+    lp_len = int(round(lp_ms * 8.0)) | 1
+    h_lp = np.hanning(lp_len + 2)[1:-1]
+    h_lp /= h_lp.sum()
+    p_noise = 4.0 * (sigma ** 2) * float(np.sum(h_lp ** 2)) + 1e-20
+
+    f0_min = float(np.percentile(f0_8[v8 > 0.5], 5)) if np.any(v8 > 0.5) else float(np.min(f0_8))
+    kmax = min(int(2750.0 / max(f0_min, 65.0)) + 1, 42)
+    denom_db = max(snr_hi_db - snr_lo_db, 0.5)
+
+    v_hat8 = np.zeros(n8, complex)
+    for k in range(1, kmax + 1):
+        fk = k * f0_8
+        inb = (fk >= 250.0) & (fk <= 2750.0)
+        if not np.any(inb & (v8 > 0.3)):
+            continue
+        ph = k * phi8
+        a_hat = signal.fftconvolve(x8 * np.exp(-1j * ph), h_lp, "same")
+        snr_lin = (np.abs(a_hat) ** 2) / p_noise
+        snr_db = 10.0 * np.log10(np.maximum(snr_lin, 1e-6))
+        gate = np.clip((snr_db - snr_lo_db) / denom_db, 0.0, 1.0)
+        wiener = np.clip(1.0 - 1.0 / np.maximum(snr_lin, 1e-6), 0.0, 1.0)
+        w = gate * wiener * v8 * inb
+        v_hat8 += w * a_hat * np.exp(1j * ph)
+
+    v16_r = signal.resample_poly(v_hat8.real, 2, 1)[:n]
+    v16_i = signal.resample_poly(v_hat8.imag, 2, 1)[:n]
+    v16 = v16_r + 1j * v16_i
+    if len(v16) < n:
+        v16 = np.concatenate([v16, np.zeros(n - len(v16), complex)])
+    return x - np.real(v16 * np.exp(2j * np.pi * df * t))
 
 
 def slot_snr_db(y: np.ndarray, start: int, n: int, sigma: float) -> np.ndarray:

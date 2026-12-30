@@ -12,7 +12,15 @@ from . import tracker as tr
 from .cues import extract_cues
 from .demod import DEC, SLOT, Demod, Params, to_llr_q
 from .demod2 import BITS_V2, Demod2, Params2, to_llr_q2
-from .hissrx import HissParams, HissReader, slot_snr_db
+from .hissrx import (
+    HissParams,
+    HissReader,
+    bend_phase,
+    has_hiss_lock,
+    slot_snr_db,
+    subtract_pilots,
+    subtract_voice_harmonics,
+)
 
 
 class WmReceiver:
@@ -24,7 +32,8 @@ class WmReceiver:
     def __init__(self, params: Params | None = None, df_max: float = tr.DF_MAX,
                  alias_check: bool = True, alias_ratio: float = 0.6,
                  alias_margin: float = 0.02, params2: Params2 | None = None,
-                 alias_margin2: float = 0.05, hiss_params: HissParams | None = None):
+                 alias_margin2: float = 0.05, hiss_params: HissParams | None = None,
+                 coupled_edge_var: float = 1.5, coupled_erase_nats: float = 0.0):
         self.ph = hiss_params or HissParams()
         self.last_hiss: dict = {}
         self.p = params or Params()
@@ -34,6 +43,8 @@ class WmReceiver:
         self.alias_ratio = alias_ratio
         self.df_max = df_max
         self.alias_check = alias_check
+        self.coupled_edge_var = coupled_edge_var
+        self.coupled_erase_nats = coupled_erase_nats
         self.last: dict = {}
 
     def _read(self, T, bits_per_slot):
@@ -42,18 +53,25 @@ class WmReceiver:
         return d, soft, lay, info
 
     def demodulate(self, pcm_rx: np.ndarray, sr: int = 16000,
-                   bits_per_slot: int = 4) -> tuple[list[WmSlotRx], list[AnalogCue]]:
+                   bits_per_slot: int = 4,
+                   hiss_info: dict | None = None) -> tuple[list[WmSlotRx], list[AnalogCue]]:
         if sr != tr.SR:
             raise ValueError("C5 runs at 16 kHz")
         if bits_per_slot not in (2, 4, BITS_V2):
             raise ValueError(f"bits_per_slot must be 2, 4 or {BITS_V2}")
         x = np.asarray(pcm_rx, float)
-        T = tr.track(x, sr, df_max=self.df_max)
+        coupled = has_hiss_lock(hiss_info)
+        if coupled:
+            x_work = subtract_pilots(x, hiss_info)
+            T = tr.track(x_work, sr, df_max=self.df_max, df_known=float(hiss_info["df"]))
+        else:
+            x_work = x
+            T = tr.track(x, sr, df_max=self.df_max)
         if bits_per_slot == BITS_V2:
-            return self._demodulate_v2(x, T)
+            return self._demodulate_v2(x_work, T, hiss_info=hiss_info if coupled else None)
         d, soft, lay, info = self._read(T, bits_per_slot)
-        if self.alias_check:
-            T, d, soft, lay, info = self._resolve_alias(x, T, d, soft, lay, info, bits_per_slot)
+        if self.alias_check and not coupled:
+            T, d, soft, lay, info = self._resolve_alias(x_work, T, d, soft, lay, info, bits_per_slot)
         llr = to_llr_q(soft, self.p.gain, self.p.erase_nats)
         snr_fr = T.snr_fr
         slots = []
@@ -67,7 +85,7 @@ class WmReceiver:
                 slots.append(WmSlotRx(j, vq, bits_per_slot, ll, float(f), float(T.df), snr))
             else:
                 slots.append(WmSlotRx(j, vq, 0, (), 0.0, float(T.df), snr))
-        cues = extract_cues(x, T)
+        cues = extract_cues(x_work, T)
         self.last = {"track": T, "info": info, "soft": soft, "df": T.df, "layout": lay}
         return slots, cues
 
@@ -90,13 +108,50 @@ class WmReceiver:
         self.last_hiss = dict(info, soft=L)
         return slots
 
-    def _demodulate_v2(self, x, T):
+    def demodulate_both(self, pcm_rx: np.ndarray, sr: int = 16000,
+                        df_hint: float | None = None,
+                        sic: bool = True) -> tuple[list[HissSlotRx], list[WmSlotRx], list[AnalogCue]]:
+        """Read the hiss first, then couple its lock (df, slot start, sigma, filter bend, and pilot
+        subtraction) into Mode H demodulation so both carriers share one aligned slot grid.
+
+        When sic=True and hiss lock succeeded, runs a fast Pass-2 voice-harmonic cancellation using
+        the coupled pitch track and re-correlates hiss cells (reusing Pass 1's lock) to upgrade the
+        hiss LLRs."""
+        hiss_slots = self.demodulate_hiss(pcm_rx, sr, df_hint=df_hint)
+        modeh_slots, cues = self.demodulate(pcm_rx, sr, bits_per_slot=BITS_V2, hiss_info=self.last_hiss)
+        if sic and has_hiss_lock(self.last_hiss) and "track" in self.last:
+            x = np.asarray(pcm_rx, float)
+            pcm_clean = subtract_voice_harmonics(x, self.last_hiss, self.last["track"])
+            if pcm_clean is not x:
+                rd2 = HissReader(self.ph)
+                L2, start2, info2 = rd2.read_locked(pcm_clean, self.last_hiss)
+                q2 = np.clip(np.round(L2 * HISS_LLR_PER_NAT), -127, 127).astype(int)
+                snr = slot_snr_db(x, start2, len(q2), info2["sigma"])
+                hiss_slots = [HissSlotRx(j, tuple(v), float(info2["df"]), float(s))
+                              for j, (v, s) in enumerate(zip(q2.tolist(), snr))]
+                self.last_hiss = dict(info2, soft=L2, sic_applied=True)
+        return hiss_slots, modeh_slots, cues
+
+    def _demodulate_v2(self, x, T, hiss_info: dict | None = None):
         """Layout version 2 (Mode H): 48 places a slot, 0 where nothing was sent."""
-        d = Demod2(T, self.p2)
-        L, lay, info = d.read()
-        if self.alias_check:
-            T, d, L, lay, info = self._resolve_alias_v2(x, T, d, L, lay, info)
-        llr = to_llr_q2(L, self.p2.erase_nats)
+        if hiss_info is not None:
+            p2 = Params2(**{k: getattr(self.p2, k) for k in dir(self.p2)
+                            if not k.startswith("_") and not callable(getattr(self.p2, k))})
+            p2.edge_var = self.coupled_edge_var
+            p2.erase_nats = self.coupled_erase_nats
+            d = Demod2(T, p2, sigma=hiss_info.get("sigma"))
+            bend_fn = (lambda f: bend_phase(f, float(hiss_info["tau"]), float(hiss_info["delay"]))) \
+                if ("tau" in hiss_info and "delay" in hiss_info) else None
+            L, lay, info = d.read(offset=int(hiss_info["start"]), bend_fn=bend_fn)
+            info["hiss_coupled"] = True
+            erase_nats = p2.erase_nats
+        else:
+            d = Demod2(T, self.p2)
+            L, lay, info = d.read()
+            if self.alias_check:
+                T, d, L, lay, info = self._resolve_alias_v2(x, T, d, L, lay, info)
+            erase_nats = self.p2.erase_nats
+        llr = to_llr_q2(L, erase_nats)
         snr_fr = T.snr_fr
         slots = []
         for j, (v, f, vp) in enumerate(lay):

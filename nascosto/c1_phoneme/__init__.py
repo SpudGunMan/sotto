@@ -5,6 +5,8 @@ from .codec import CorruptPayload, TokenCodec
 from .frontend import OracleFrontend, SpeechFrontend
 from .oracle import OracleAligner, reference_events
 from .recognizer import CtcPhones, CtcWords, Recognizer, TinyPhones, recognize
+from .word_codec import ANCHOR_CONF_Q8, UNTIMED_CONF_Q8, TimedWord, WordCodec
 
-__all__ = ["CorruptPayload", "CtcPhones", "CtcWords", "OracleAligner", "OracleFrontend", "Recognizer",
-           "SpeechFrontend", "TinyPhones", "TokenCodec", "recognize", "reference_events"]
+__all__ = ["ANCHOR_CONF_Q8", "CorruptPayload", "CtcPhones", "CtcWords", "OracleAligner", "OracleFrontend",
+           "Recognizer", "SpeechFrontend", "TimedWord", "TinyPhones", "TokenCodec", "UNTIMED_CONF_Q8",
+           "WordCodec", "recognize", "reference_events"]
