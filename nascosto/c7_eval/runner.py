@@ -298,7 +298,7 @@ def _perfect_rx(slots) -> list[WmSlotRx]:
                      snr_db=99.0) for s in slots]
 
 
-def _point_seed(clip_id: str, cond: str, snr: float, seed: int) -> int:
+def point_seed(clip_id: str, cond: str, snr: float, seed: int) -> int:
     return zlib.crc32(f"{clip_id}|{cond}|{snr:g}|{seed}".encode()) & 0x7FFFFFFF
 
 
@@ -363,7 +363,7 @@ def _receive(pipe: Pipeline, tx: dict, legacy: np.ndarray, raw: np.ndarray, sr: 
 
 # ---------------------------------------------------------------- report helpers
 
-def _clean_json(v):
+def clean_json(v):
     if isinstance(v, float) or isinstance(v, np.floating):
         f = float(v)
         return round(f, FLOAT_DIGITS) if np.isfinite(f) else None
@@ -372,14 +372,14 @@ def _clean_json(v):
     if isinstance(v, (np.bool_,)):
         return bool(v)
     if isinstance(v, dict):
-        return {str(k): _clean_json(x) for k, x in v.items()}
+        return {str(k): clean_json(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
-        return [_clean_json(x) for x in v]
+        return [clean_json(x) for x in v]
     return v
 
 
 def dumps_report(report: dict) -> str:
-    return json.dumps(_clean_json(report), indent=1, sort_keys=True) + "\n"
+    return json.dumps(clean_json(report), indent=1, sort_keys=True) + "\n"
 
 
 CURVE_KEYS = (
@@ -486,7 +486,7 @@ def run(spec: SweepSpec, pipe: Pipeline | None = None,
                                         filter_preset=meta["filter_preset"],
                                         fading_profile=meta["fading_profile"],
                                         agc_clip_db=spec.agc_clip_db,
-                                        seed=_point_seed(clip_id, cond, snr, seed))
+                                        seed=point_seed(clip_id, cond, snr, seed))
                     if progress:
                         progress(f"{clip_id} {cond} snr={snr:g} seed={seed}")
                     raw = np.asarray(pipe.channel.apply(ref, cfg, sr), np.float32)
@@ -525,18 +525,28 @@ def run(spec: SweepSpec, pipe: Pipeline | None = None,
                         listening.append(_write_listen(out_dir, clip_id, cond, snr, ref, raw,
                                                        legacy if tx["marked"] is not None else None,
                                                        rx["boosted"], sr))
+    return build_report(spec, points, conds, [c for c, _ in corpus], pipe.describe(),
+                        None if evaluator.asr is None else evaluator.asr.name,
+                        far_false, far_trials, listening, out_dir)
+
+
+def build_report(spec: SweepSpec, points: list[dict], conds: dict, clips: list[str], pipeline: dict,
+                 asr: str | None, far_false: int = 0, far_trials: int = 0,
+                 listening: list[dict] | None = None, out_dir: str | None = None) -> dict:
+    """Scored points -> curves, SNR gains and gates (also written to out_dir when given). run() ends
+    here; nascosto.pipeline.sweep, which scores its points in parallel, comes in here too."""
     report = {
         "format": REPORT_FORMAT,
         "contract_version": CONTRACT_VERSION,
         "sweep": asdict(spec),
-        "pipeline": pipe.describe(),
-        "asr": None if evaluator.asr is None else evaluator.asr.name,
-        "clips": [c for c, _ in corpus],
+        "pipeline": pipeline,
+        "asr": asr,
+        "clips": clips,
         "conditions": conds,
         "points": points,
         "far": {"false_accepts": far_false, "trials": far_trials,
                 "rate": (far_false / far_trials) if far_trials else None},
-        "listening": listening,
+        "listening": listening or [],
     }
     human = [p for p in points if p["set"] == "human"]
     report["curves"] = _curves(human, conds) if human else {}
@@ -558,7 +568,7 @@ def run(spec: SweepSpec, pipe: Pipeline | None = None,
             f.write(dumps_report(report))
         from .report_html import render_html
         with open(os.path.join(out_dir, "index.html"), "w") as f:
-            f.write(render_html(_clean_json(report)))
+            f.write(render_html(clean_json(report)))
     return report
 
 
