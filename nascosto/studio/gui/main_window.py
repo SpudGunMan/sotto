@@ -843,6 +843,8 @@ class MainWindow(QMainWindow):
             w.set_pcm(pcm)
         if self._play_key is not None and self._play_obj is not None:
             if self._play_obj.done.is_set():
+                if self._play_obj.error:
+                    self._append_log(f"play: {self._play_obj.error}")
                 self.stop_play()
             else:
                 self.rows[self._play_key].wave.set_playhead(self._play_obj.position_s)
