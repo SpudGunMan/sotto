@@ -69,8 +69,7 @@ class HissParams:
     fading_win_f = 25          # tones for sub-band fading frequency smoother
     fading_auto_margin = 1.02  # LOO pilot coherence ratio required to enable sub-band in "auto" mode
     static_pct_ratio = 0.8     # the 5th percentile of slot level over the static's own level
-    gain = 1.4                 # on the LLRs, after C3's scaling to nats: C3's known-cell rule reads them
-                               # 1.4 to 1.5 times too weak (best for a code that believes them, 8 clips)
+    gain = 1.7                 # on the LLRs after MRC LOO scaling (Bayes-optimal peak across 0-6 dB AWGN & fading)
     erase_nats = 0.0           # weaker bits are sent as erasures
 
     def __init__(self, **kw):
@@ -401,7 +400,7 @@ def has_hiss_lock(info: dict | None) -> bool:
     peak = float(info.get("acq_peak", 0.0))
     trust = float(info.get("trust", 0.0))
     pz = float(info.get("pilot_z", 0.0))
-    return (peak >= 2.9 or (peak >= 2.35 and pz >= 6.5)) and trust > 0.05
+    return (peak >= 2.9 or (peak >= 2.35 and pz >= 6.0)) and trust > 0.05
 
 
 def bend_phase(f: np.ndarray, tau: float, delay: float) -> np.ndarray:
