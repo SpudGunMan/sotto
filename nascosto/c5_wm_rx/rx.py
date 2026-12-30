@@ -4,6 +4,8 @@ SPDX-License-Identifier: MIT
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 
 from nascosto.contracts import HISS_LLR_PER_NAT, AnalogCue, HissSlotRx, WmSlotRx
@@ -106,7 +108,19 @@ class WmReceiver:
         slots = [HissSlotRx(j, tuple(v), float(info["df"]), float(s))
                  for j, (v, s) in enumerate(zip(q.tolist(), snr))]
         self.last_hiss = dict(info, soft=L)
+        self._reader, self._hiss_slots = rd, slots
         return slots
+
+    def reread_hiss(self, sent: np.ndarray) -> list[HissSlotRx]:
+        """The last recording's hiss once more, after C2 decoded some of it. sent [slots, 120]: -1 or 1 where the bit that was
+        sent is known by now, 0 elsewhere. The known bits show how the channel moved far more closely than the known cells
+        alone, so the others read better. Call it again when more is known."""
+        guess = np.tanh(self.last_hiss["soft"] / 2)
+        L = self._reader.reread(np.where(sent != 0, sent, guess))
+        self.last_hiss = dict(self.last_hiss, soft=L)
+        q = np.clip(np.round(L * HISS_LLR_PER_NAT), -127, 127).astype(int)
+        self._hiss_slots = [replace(s, llr=tuple(v)) for s, v in zip(self._hiss_slots, q.tolist())]
+        return self._hiss_slots
 
     def demodulate_both(self, pcm_rx: np.ndarray, sr: int = 16000,
                         df_hint: float | None = None,
@@ -130,6 +144,7 @@ class WmReceiver:
                 hiss_slots = [HissSlotRx(j, tuple(v), float(info2["df"]), float(s))
                               for j, (v, s) in enumerate(zip(q2.tolist(), snr))]
                 self.last_hiss = dict(info2, soft=L2, sic_applied=True)
+                self._reader, self._hiss_slots = rd2, hiss_slots
         return hiss_slots, modeh_slots, cues
 
     def _demodulate_v2(self, x, T, hiss_info: dict | None = None):

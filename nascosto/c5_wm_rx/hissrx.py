@@ -72,6 +72,13 @@ class HissParams:
     fading_auto_margin = 1.02  # LOO pilot coherence ratio required to enable sub-band in "auto" mode
     static_pct_ratio = 0.8     # the 5th percentile of slot level over the static's own level
     gain = 1.7                 # on the LLRs after MRC LOO scaling (Bayes-optimal peak across 0-6 dB AWGN & fading)
+    reread_wins = (            # smoothers reread() picks from: slots, tones (None: all of them)
+        (61, None),
+        (41, 25),
+        (21, 25),
+        (21, 13),
+        (11, 25),
+    )
     erase_nats = 0.0           # weaker bits are sent as erasures
 
     def __init__(self, **kw):
@@ -247,6 +254,7 @@ class HissReader:
         """Carrier phase + local amplitude (MRC) tracking with LOO auto-selection and LLR scaling."""
         p = self.p
         s2 = self.s2
+        self.seen = (c, e, g, rows, h)
         n = len(c)
         known = KNOWN[rows]
         c_dn = c * np.conj(PN[rows])
@@ -278,6 +286,39 @@ class HissReader:
             L[np.abs(L) < p.erase_nats] = 0.0
         self.cells, self.known = c, known
         return L, u, trust, fading_active, pilot_z
+
+    def reread(self, bits: np.ndarray) -> np.ndarray:
+        """Read the same cells again with the data as further known cells, five times as many. bits [slots, 120]: what each
+        bit is expected to be, from -1 to 1 (0: no idea). Blocks that C2 has decoded are sure, the rest can be
+        tanh(LLR / 2). No cell helps to read itself. -> LLRs in nats, like read()."""
+        p, s2 = self.p, self.s2
+        c, e, g, rows, h = self.seen
+        n, known = len(c), KNOWN[rows]
+        sym = np.ones(known.shape, complex)
+        b = np.asarray(bits, float).reshape(-1, 2)
+        sym[~known] = (b[:, 0] + 1j * b[:, 1]) / np.sqrt(2)
+        c_dn = c * np.conj(PN[rows]) * h
+        power = np.abs(sym) ** 2
+        firm = power > 0.9
+        xh = c_dn * np.conj(sym)
+        amp = g * ENERGY * np.sqrt(2 / N_TONES)
+        w = amp * g / (s2 + e ** 2 / (e + 3 * s2)) * power
+        best = None
+        for win_t, win_f in p.reread_wins:
+            u, sw = _smooth_phase(xh, win_t, win_f)
+            u = u - sw * xh
+            score = float(np.sum((xh * np.conj(u / (np.abs(u) + 1e-20))).real[firm]))
+            if best is None or score > best[0]:
+                best = (score, win_t, win_f, u)
+        _, win_t, win_f, u = best
+        w_sm, sw = _smooth_real(w, win_t, win_f)
+        h_loo = _clip_mag(u / np.maximum(w_sm - sw * w, 1e-20), 2.5)
+        num = float(np.sum((xh * np.conj(h_loo)).real[firm]))
+        den = float(np.sum((np.abs(h_loo) ** 2 * w)[firm])) + 1e-20
+        scale = float(np.clip(num / den, 0.02, 2.0))
+        self.reread_win = (win_t, win_f)
+        v = (c_dn * np.conj(h_loo) * (2 ** 1.5 * ENERGY * np.sqrt(2 / N_TONES) * scale * p.gain))[~known].reshape(n, -1)
+        return np.stack([v.real, v.imag], -1).reshape(n, BITS)
 
     def read(self, pcm: np.ndarray, df_hint: float | None = None):
         """-> (LLRs in nats [received slots, 120], first slot's start sample in pcm, info).

@@ -40,6 +40,7 @@ from nascosto.c6_synth import C6Config, HybridSynth
 from nascosto.c6_synth import align as AL
 from nascosto.c6_synth import analysis as A
 from nascosto.contracts import (
+    HISS_SLOT_BITS,
     SAMPLE_RATE_HZ,
     WM_MAX_BITS,
     WM_SLOT_SAMPLES_16K,
@@ -61,7 +62,7 @@ CARRIERS = (
 @dataclass(frozen=True)
 class PipelineConfig:
     """What the two ends must agree on. Defaults use interleaved length-1024 boxplus polar groups
-    (up to 4 packets over up to 256 slots), and one message per transmission that counts only as a whole."""
+    (up to 8 packets, 14 s), and one message per transmission that counts only as a whole."""
     carriers: str = "both"
     packet_bytes: int = 16
     anchor_interval_ms: int | None = None       # times inside the message: no words lost without them
@@ -87,9 +88,17 @@ class PipelineConfig:
         2,
         3,
         4,
+        5,
+        6,
+        7,
+        8,
     )
+    mixed_spans: tuple[int, ...] = InterleaveConfig.spans       # for interleaved groups; spans is for blocks on their own
+    rereads: int = 3                # how often the hiss is read again with what has been decoded, while packets are missing
     min_block_info: float = 0.0     # packets that would get less are held back; 0 sends all, as whole_only needs
     whole_only: bool = True         # the synthetic voice speaks only when the whole message has arrived
+    plain_above_db: float | None = 6.0      # ... and the voice's level over the noise is under this (C6's estimate, about 1 dB
+    #                                         low). One choice for the whole message: a switch inside it costs words.
     one_stream: bool = True         # the packets are pieces of one stream: fewer bits, no use one by one
 
     def __post_init__(self):
@@ -127,7 +136,7 @@ class PipelineConfig:
             kernel=self.kernel,
             list_size=self.list_size,
             group_sizes=self.group_sizes,
-            spans=self.spans,
+            spans=self.mixed_spans,
             min_block_info=self.min_block_info,
             voiced_cap=self.voiced_cap,
         ))
@@ -285,6 +294,7 @@ class Received:
     pcm: np.ndarray
     events: list[PhonemeEvent]
     heard: Heard
+    spoken: bool = True                 # pcm has the synthetic voice; if not, it is the audio as it was heard
 
 
 class Receiver:
@@ -304,6 +314,15 @@ class Receiver:
             if has_hiss_lock(c5.last_hiss):
                 row = c5.last_hiss["pattern_row"]
                 blocks = self.fec.decode_hiss(hiss, modeh, row)
+                if self.cfg.interleaved:
+                    for _ in range(self.cfg.rereads):
+                        if not blocks or self.fec.last_whole:
+                            break
+                        n = len(blocks)
+                        hiss = c5.reread_hiss(self.fec.sent_bits(len(hiss))[:, :HISS_SLOT_BITS])
+                        blocks = self.fec.decode_again(hiss, modeh, row)
+                        if len(blocks) == n:
+                            break
                 return Heard(pcm, cues, blocks, modeh, hiss, True, float(c5.last_hiss["df"]),
                              self._shift(c5.last_hiss), getattr(self.fec, "last_whole", False))
             return Heard(pcm, cues, [], modeh, hiss, False, float(c5.last["df"]))
@@ -323,15 +342,28 @@ class Receiver:
               events: Sequence[PhonemeEvent] | None = None) -> Received:
         """runs, or events that are already timed, stand in for what C2 decoded: how the bench tells one part's
         losses from another's.
-        Without them, and with whole_only, a message with a piece missing leaves the audio as it was heard."""
-        if events is None and runs is None and self.cfg.whole_only and self.cfg.interleaved and not heard.whole:
-            return Received(np.asarray(heard.pcm, np.float32), [], heard)
+        Without them, and with whole_only, a message with a piece missing leaves the audio as it was heard. So does a
+        strong signal, but then the events are there to show."""
+        whole_only = self.cfg.whole_only and self.cfg.interleaved
+        if events is None and runs is None and whole_only and not heard.whole:
+            return Received(np.asarray(heard.pcm, np.float32), [], heard, False)
         if events is None:
             n10 = A.n_frames(len(heard.pcm))
             events = timed_events(runs_from_blocks(heard.blocks) if runs is None else runs, self.codec, heard.cues, n10,
                                   heard.shift_ms)
-        pcm = HybridSynth(self.c6).reconstruct(events, heard.cues, heard.pcm)
+        c6 = self.c6
+        if whole_only and events and self.cfg.plain_above_db is not None:
+            if self._level(heard, events) >= self.cfg.plain_above_db:
+                return Received(np.asarray(heard.pcm, np.float32), list(events), heard, False)
+            c6 = replace(c6, analog_snr_mid=np.inf, analog_snr_hi=np.inf)       # the synthetic voice to the end
+        pcm = HybridSynth(c6).reconstruct(events, heard.cues, heard.pcm)
         return Received(pcm, list(events), heard)
+
+    def _level(self, heard: Heard, events: Sequence[PhonemeEvent]) -> float:
+        """The voice's level over the noise, dB, while the message is spoken."""
+        lt = HybridSynth(self.c6).long_term_snr(heard.cues, A.n_frames(len(heard.pcm)))
+        said = lt[max(0, events[0].start_ms // 10):(events[-1].start_ms + events[-1].dur_ms) // 10 + 1]
+        return float(np.median(said if len(said) else lt))
 
     def receive(self, pcm: np.ndarray) -> Received:
         return self.speak(self.listen(pcm))

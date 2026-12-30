@@ -2,6 +2,8 @@
 SPDX-License-Identifier: MIT"""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -196,3 +198,25 @@ def test_a_whole_message_is_known_from_its_first_and_last_packet():
     _, found = _found(rng, whole=False)         # the sender held packets back
     assert len(found) == 5 and not I.whole(found)
     assert not I.whole([])
+
+
+def test_a_second_try_keeps_what_was_found_and_adds_the_rest():
+    rng = np.random.default_rng(11)
+    cfg = InterleaveConfig(min_block_info=0.0)
+    fec = InterleavedFec(cfg)
+    groups = [Group(0, 96, 3), Group(96, 64, 1)]
+    packets = [rng.bytes(16) for _ in range(4)]
+    grid = I.encode(packets, groups, 160, cfg)
+    block = I._layout(96, 3, cfg.coded_bits)[0].reshape(96, -1)
+    h_rx, m_rx = _to_rx_slots(grid, sigma_hiss=0.5, sigma_mh=0.5, rng=rng)
+    # wipe out the second block of the first group, and all of the second group
+    bad_h = [replace(s, llr=tuple(0 if j >= 96 or block[j, c] == 1 else v for c, v in enumerate(s.llr))) for j, s in enumerate(h_rx)]
+    bad_m = [replace(s, llr=tuple(0 if j >= 96 or block[j, 120 + c] == 1 else v for c, v in enumerate(s.llr)))
+             for j, s in enumerate(m_rx)]
+    assert [b.payload for b in fec.decode_hiss(bad_h, bad_m, 0)] == [packets[0], packets[2]]
+    assert not fec.last_whole
+    sent = fec.sent_bits(160)
+    assert np.array_equal(sent != 0, np.concatenate([block != 1, np.zeros((64, I.COLS), bool)]))
+    assert np.array_equal((sent > 0)[sent != 0], (grid > 0)[sent != 0])
+    assert [b.payload for b in fec.decode_again(h_rx, m_rx, 0)] == packets
+    assert fec.last_whole
