@@ -71,6 +71,7 @@ class Settings:
     codec: CodecSettings = field(default_factory=CodecSettings)
     channel: ChannelSettings = field(default_factory=ChannelSettings)
     capture_rx_during_send: bool = True  # record rx_in while sending (loopback and full-duplex tests)
+    decode_pace: float = 1.0             # the last decode's time over decode_guess_s, for the Decode button's fill
     hold_to_record: bool = True          # push to record: hold the button (or space); else click to toggle
 
     def to_dict(self) -> dict[str, Any]:
@@ -92,8 +93,14 @@ class Settings:
         for k in ("capture_rx_during_send", "hold_to_record"):
             if k in d:
                 setattr(s, k, bool(d[k]))
+        s.decode_pace = min(20.0, max(0.05, float(d.get("decode_pace", 1.0))))
         s.ptt.tx_enabled = False
         return s
+
+
+def decode_guess_s(take_s: float) -> float:
+    """About how long the pipeline takes to decode, measured on 4 cloud cores with 4 to 24 s takes."""
+    return 3.5 + 0.8 * take_s
 
 
 def settings_path() -> str:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 import traceback
 from typing import Callable
 
@@ -48,6 +49,7 @@ from ..audio import available_backends, make_backend
 from ..codec import CODECS, CodecError
 from ..ptt import NullPtt, PttError, make_ptt
 from ..session import Session, SendRefused
+from .progress_button import ProgressButton, expected_fraction
 from .waveform import WaveformView
 
 FILTERS = (
@@ -126,17 +128,15 @@ class TakeRow(QGroupBox):
         for b in (self.play, self.save, self.load):
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.actions = QHBoxLayout()
-        side = QVBoxLayout()
-        side.addWidget(self.play)
-        side.addWidget(self.save)
-        side.addWidget(self.load)
-        side.addStretch(1)
-        top = QHBoxLayout()
-        top.addWidget(self.wave, 1)
-        top.addLayout(side)
+        under = QHBoxLayout()
+        under.addWidget(self.info, 1)
+        for b in (self.play, self.save, self.load):
+            under.addWidget(b, 0, Qt.AlignmentFlag.AlignTop)
         lay = QVBoxLayout(self)
-        lay.addLayout(top)
-        lay.addWidget(self.info)
+        lay.setContentsMargins(8, 4, 8, 6)
+        lay.setSpacing(4)
+        lay.addWidget(self.wave)
+        lay.addLayout(under)
         lay.addLayout(self.actions)
 
 
@@ -161,6 +161,8 @@ class MainWindow(QMainWindow):
         self.pool = QThreadPool.globalInstance()
         self.busy: set[str] = set()
         self._jobs: list[Job] = []
+        self._decode_t0 = 0.0
+        self._decode_guess_s = 1.0               # how long decoding this take should take at pace 1
         self._cancel_get = threading.Event()
         self._have_recognizer = False
         self._rec_cap = None
@@ -248,7 +250,9 @@ class MainWindow(QMainWindow):
                                   "Filled in when the take was captured during Send.")
         self.starts_at.valueChanged.connect(lambda v: setattr(self.session, "rx_starts_at_s", float(v)))
         self.starts_at.valueChanged.connect(lambda v: self.rows["received"].wave.set_marker(v))
-        self.decode_btn = QPushButton("Decode ▸")
+        self.decode_btn = ProgressButton("Decoding… 99%", COLORS["received"])
+        self.decode_btn.setFixedWidth(self.decode_btn.sizeHint().width())      # steady while the percentage counts
+        self.decode_btn.setToolTip("Fills as decoding goes on: an estimate from the take's length and the last decode here")
         self.decode_btn.clicked.connect(self.decode)
         a = self.rows["received"].actions
         a.addWidget(self.rx_btn)
@@ -731,8 +735,14 @@ class MainWindow(QMainWindow):
     def decode(self):
         if "decode" in self.busy:
             return
+        rx = self.session.takes["received"]
+        self._decode_t0 = time.monotonic()
+        self._decode_guess_s = C.decode_guess_s(rx.seconds if rx is not None else 0.0)
 
         def done(r):
+            if r.info.get("blocks_ok"):          # one that found nothing searches longer: no guide to the next
+                pace = (time.monotonic() - self._decode_t0) / self._decode_guess_s
+                self._set("decode_pace", round(min(20.0, max(0.05, pace)), 3))
             self._show_take("boosted")
             if r.boosted is None:
                 self.rows["boosted"].info.setText(_info_line("boosted", _InfoOnly(r.info)))
@@ -869,7 +879,7 @@ class MainWindow(QMainWindow):
         t = self.session.takes
         sending = "send" in self.busy
         self.encode_btn.setText("Encoding…" if "encode" in self.busy else "Encode ▸")
-        self.decode_btn.setText("Decoding…" if "decode" in self.busy else "Decode ▸")
+        self._show_decode_progress()
         typed = self.s.codec.phonemes == "text"
         self.said_label.setEnabled(typed)
         self.text_edit.setEnabled(typed)
@@ -895,8 +905,19 @@ class MainWindow(QMainWindow):
         self.rec_btn.setEnabled(not sending)
         self.rx_btn.setEnabled(not sending)
 
+    def _show_decode_progress(self):
+        if "decode" not in self.busy:
+            self.decode_btn.setText("Decode ▸")
+            self.decode_btn.set_fraction(None)
+            return
+        f = expected_fraction(time.monotonic() - self._decode_t0, self._decode_guess_s * self.s.decode_pace)
+        self.decode_btn.setText(f"Decoding… {int(100 * f)}%")
+        self.decode_btn.set_fraction(f)
+
     def _tick(self):
-        """Live waveforms, level meter and playheads, 20 times a second."""
+        """Live waveforms, level meter, playheads and decode progress, 20 times a second."""
+        if "decode" in self.busy:
+            self._show_decode_progress()
         if self._rec_cap is not None:
             self.level.setValue(int(min(1.0, self._rec_cap.peak) * 100))
             pcm = self._rec_cap.samples()

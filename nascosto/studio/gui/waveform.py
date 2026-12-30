@@ -13,6 +13,7 @@ from .. import SAMPLE_RATE_HZ
 from ..take import envelope
 
 SLOT_S = 512 / SAMPLE_RATE_HZ
+HEIGHT = 48                                 # pixels: four of these are on screen at once
 
 
 class WaveformView(QWidget):
@@ -20,8 +21,8 @@ class WaveformView(QWidget):
 
     def __init__(self, color: str = "#2b7bd6", parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(70)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setFixedHeight(HEIGHT)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.color = QColor(color)
         self.pcm = np.zeros(0, np.float32)
         self.marks: Sequence[bool] = ()
