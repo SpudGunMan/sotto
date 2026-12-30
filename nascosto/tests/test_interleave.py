@@ -220,3 +220,42 @@ def test_a_second_try_keeps_what_was_found_and_adds_the_rest():
     assert np.array_equal((sent > 0)[sent != 0], (grid > 0)[sent != 0])
     assert [b.payload for b in fec.decode_again(h_rx, m_rx, 0)] == packets
     assert fec.last_whole
+
+
+def test_a_message_is_cut_to_waste_little():
+    cfg = InterleaveConfig()
+    for n in (1, 8, 23, 48, 64, 65, 97, 200):
+        packets = I.cut(bytes(range(n)), cfg)
+        size = I.size_of(packets, cfg)
+        assert b"".join(packets) == bytes(range(n))
+        cost = len(packets) * cfg.info_bits(size)
+        assert cost == min(-(-n // b) * cfg.info_bits(b) for b in cfg.block_sizes)
+    assert len(I.cut(bytes(64), cfg)) == 1
+
+
+@pytest.mark.parametrize("n_bytes, n_slots", ((8, 40), (47, 375), (100, 940)))
+def test_messages_of_any_length_come_through_and_their_size_is_found(n_bytes, n_slots):
+    rng = np.random.default_rng(n_bytes)
+    cfg = InterleaveConfig()
+    packets = I.cut(rng.bytes(n_bytes), cfg)
+    groups = I.plan(np.ones(n_slots), len(packets), cfg)
+    assert sum(g.n_blocks for g in groups) == len(packets)          # even where they can't fill the clip
+    grid = I.encode(packets, groups, n_slots, cfg)
+    y = 2.0 * grid - 1.0 + rng.normal(0, 2.4, grid.shape)
+    found = I.decode(2 * y / 2.4 ** 2, 0, cfg)
+    assert [f.payload for f in found] == packets and I.whole(found)
+
+
+def test_one_long_block_beats_short_ones():
+    """The same 48 bytes at the same noise, 6 times each way."""
+    def arrived(sizes):
+        cfg = InterleaveConfig(block_sizes=sizes, list_size=32)
+        n = 0
+        for seed in range(6):
+            rng = np.random.default_rng(seed)
+            packets = I.cut(rng.bytes(48), cfg)
+            grid = I.encode(packets, [Group(0, 96, len(packets))], 96, cfg)
+            y = 2.0 * grid - 1.0 + rng.normal(0, 4.7, grid.shape)
+            n += I.whole(I.decode(2 * y / 4.7 ** 2, 0, cfg))
+        return n
+    assert arrived((48,)) > arrived((16,))

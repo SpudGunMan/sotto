@@ -15,29 +15,29 @@ rx = receive(heard)                                                         # rx
 
 ## Results in short
 
-- **Weak signals gain a lot.** Word errors at 0 dB are 28%, where plain SSB has 48%. In mild fading they are 27% at 3 dB and 25% at 6 dB, where
-  plain SSB has 44% and 37%.
-- **The recognizer is now a word model under CC BY 4.0.** The word model used before, under NVIDIA's own terms, measured
-  a little better at 0 dB and in fading; that is within chance here. The phone model (ZIPA) is clearly worse: its messages are a quarter longer.
+- **It now works below 0 dB.** At -3 dB word errors are 26%, where plain SSB has 79%, and 6 of 8 messages arrive whole. At -6 dB nothing gets through.
+- **In mild fading** they are 38% at 0 dB and 27% at 3 dB, where plain SSB has 72% and 44%.
+- **What did it:** the message goes out as one long code block instead of three or four short ones, and a better word predictor makes it 15% smaller.
 - **The synthetic voice speaks only when it helps:** when the whole message arrived, and the voice is less than about 6 dB over the noise. Then it speaks to the
   end. Otherwise the listener hears plain SSB.
-- **M4 is still missed.** From 3 to 9 dB both the pipeline and plain SSB are near 15% word errors, where M4 reads the gain, so there is none to read.
+- **M4 is half met:** 4.5 dB of gain where 3 is asked, but 27% word errors in fading where 20% is allowed.
 
 ## Gates
 
 | Gate | Asked | Measured | |
 |---|---|---|---|
-| M1, Mode H alone | PESQ drop 0.25, STOI 0.015, words 0.5%, PAPR 0.5 dB | **0.35**, 0.006, -0.4%, -0.6 dB | fail |
-| M1, with the hiss | the same | **1.74**, **0.032**, **0.7%**, -0.4 dB | fail |
-| M2, link at 0 dB | 10% of blocks lost, tuning within 1.5 Hz, no false blocks | **25%**, 0.02 Hz, none | fail |
+| M1, Mode H alone | PESQ drop 0.25, STOI 0.015, words 0.5%, PAPR 0.5 dB | **0.36**, 0.006, -0.4%, -0.5 dB | fail |
+| M1, with the hiss | the same | **1.74**, **0.033**, 0.0%, -0.1 dB | fail |
+| M2, link at 0 dB | 10% of blocks lost, tuning within 1.5 Hz, no false blocks | **12%** (one message of 8), 0.02 Hz, none | fail |
 | M3, perfect phonemes | 4 dB gain, STOI 0.72 at 0 dB | over 15 dB, **0.64** | fail, on STOI |
-| M4, everything real | 3 dB gain; 20% word errors at 3 dB in mild fading | **-0.7 dB**; **27%** | fail |
+| M4, everything real | 3 dB gain; 20% word errors at 3 dB in mild fading | 4.5 dB; **27%** | fail, on fading |
 
 - M1 is held against the voice with its treble lifted, as C3's own gate is. So Mode H misses M1 without the hiss too.
 - M3's gain is a lower bound: the boosted voice meets 15% at every level tried. Its STOI limit is C6's vocoder (SPEC.md section 4).
-- M2 heard no false block in 16 plain clips. That is far too few to show 1 in 10,000. It counts blocks, and a mixed message now
-  arrives all together or hardly at all.
-- M4's gain is read where each curve crosses 15%, near 7 dB. A word or two moves that crossing by a decibel, as both curves are nearly flat there.
+- M2 heard no false block in 16 plain clips. That is far too few to show 1 in 10,000. It counts blocks, and a message is now
+  one block.
+- M4's gain is read where each curve crosses 15%. Both are nearly flat there, so a word or two moves the crossing by a decibel or more: the round
+  before read -0.7 dB, with errors only 3 points higher.
 
 ## Word errors, one real part at a time
 
@@ -46,25 +46,23 @@ Percent, 8 human clips, crystal filter, 50 Hz off tune, no fading.
 | | -9 dB | -6 | -3 | 0 | 3 | 6 | 9 | 12 | 15 |
 |---|---|---|---|---|---|---|---|---|---|
 | plain SSB | 98 | 93 | 79 | 48 | 20 | 17 | 10 | 9 | 8 |
-| marked, ordinary receiver | 99 | 94 | 77 | 50 | 26 | 12 | 9 | 7 | 10 |
-| perfect phonemes and times (M3) | 11 | 8 | 10 | 9 | 10 | 10 | 9 | 7 | 10 |
-| the same, packed by WordCodec | 9 | 9 | 9 | 8 | 9 | 10 | 9 | 7 | 10 |
-| real recognizer, nothing lost | 10 | 10 | 12 | 12 | 13 | 16 | 14 | 8 | 8 |
-| perfect phonemes, real link | 99 | 94 | 77 | 19 | 15 | 10 | 9 | 7 | 10 |
-| **all real (M4)** | 99 | 92 | 69 | 28 | 16 | 16 | 14 | 8 | 8 |
-| with the word model used before | 99 | 92 | 65 | 23 | 18 | 14 | 14 | 7 | 7 |
-| with the phone model (ZIPA) | 98 | 95 | 81 | 45 | 22 | 19 | 12 | 7 | 8 |
+| marked, ordinary receiver | 99 | 93 | 81 | 47 | 25 | 14 | 9 | 9 | 9 |
+| perfect phonemes and times (M3) | 10 | 9 | 8 | 9 | 8 | 9 | 9 | 9 | 9 |
+| the same, packed by WordCodec | 8 | 10 | 10 | 11 | 10 | 9 | 10 | 9 | 9 |
+| real recognizer, nothing lost | 11 | 12 | 14 | 14 | 13 | 13 | 14 | 9 | 8 |
+| perfect phonemes, real link | 99 | 93 | 47 | 21 | 10 | 9 | 10 | 9 | 9 |
+| **all real (M4)** | 99 | 91 | 26 | 22 | 13 | 13 | 14 | 9 | 8 |
+| the same the round before | 99 | 92 | 69 | 28 | 16 | 16 | 14 | 8 | 8 |
 
 Mild fading (`watterson_good`):
 
 | | -9 dB | -6 | -3 | 0 | 3 | 6 | 9 | 12 | 15 |
 |---|---|---|---|---|---|---|---|---|---|
 | plain SSB | 96 | 94 | 82 | 72 | 44 | 37 | 19 | 11 | 9 |
-| real recognizer, nothing lost | 14 | 10 | 11 | 13 | 12 | 18 | 15 | 13 | 9 |
-| perfect phonemes, real link | 98 | 94 | 87 | 67 | 25 | 20 | 18 | 12 | 12 |
-| **all real (M4)** | 98 | 96 | 85 | 65 | 27 | 25 | 18 | 13 | 9 |
-| with the word model used before | 98 | 96 | 85 | 66 | 20 | 23 | 21 | 11 | 8 |
-| with the phone model (ZIPA) | 98 | 94 | 85 | 71 | 38 | 40 | 24 | 13 | 9 |
+| real recognizer, nothing lost | 9 | 9 | 8 | 13 | 14 | 15 | 13 | 11 | 11 |
+| perfect phonemes, real link | 99 | 94 | 89 | 55 | 21 | 13 | 16 | 11 | 12 |
+| **all real (M4)** | 98 | 96 | 77 | 38 | 27 | 29 | 17 | 11 | 11 |
+| the same the round before | 98 | 96 | 85 | 65 | 27 | 25 | 18 | 13 | 9 |
 
 - **How far to trust these:** one recording a point, about 290 words. Differences under 5 to 10 points may be chance.
 - The recognizer that scores them (Parakeet) sometimes writes nothing at all for a clip. `measured.json` also has the
@@ -76,34 +74,42 @@ Whole messages of 8, no fading:
 
 | | -3 dB | 0 | 3 | 6 | 9 | 12 | 15 |
 |---|---|---|---|---|---|---|---|
-| real recognizer | 1 | 5 | 7 | 7 | 8 | 8 | 7 |
-| with the phone model (ZIPA) | 0 | 1 | 6 | 7 | 7 | 7 | 7 |
-| perfect phonemes | 0 | 6 | 7 | 7 | 8 | 8 | 8 |
+| real recognizer | 6 | 7 | 8 | 8 | 8 | 8 | 8 |
+| the round before | 1 | 5 | 7 | 7 | 8 | 8 | 7 |
+| perfect phonemes | 4 | 7 | 8 | 8 | 8 | 8 | 8 |
 
 Mild fading:
 
 | | -3 dB | 0 | 3 | 6 | 9 | 12 | 15 |
 |---|---|---|---|---|---|---|---|
-| real recognizer | 0 | 1 | 5 | 6 | 7 | 8 | 8 |
-| with the phone model (ZIPA) | 0 | 0 | 3 | 1 | 7 | 7 | 7 |
-| perfect phonemes | 0 | 1 | 6 | 5 | 7 | 8 | 8 |
+| real recognizer | 1 | 5 | 6 | 4 | 7 | 8 | 8 |
+| the round before | 0 | 1 | 5 | 6 | 7 | 8 | 8 |
+| perfect phonemes | 0 | 2 | 7 | 7 | 7 | 8 | 8 |
 
-- Asked and sent: 37 bit/s, as with perfect phonemes; 48 with the phone model.
+- Asked and sent: 32 bit/s, 37 the round before.
 - No wrong packet in 288 messages.
 
-What helped, tried on 96 recorded messages that aren't among those above:
+What helped, tried on 40 recorded transmissions that aren't among those above. Whole messages of 8:
 
-| | whole messages | in fading |
-|---|---|---|
-| up to 4 packets mixed | 52 | 18 of 48 |
-| and the missing ones read again | 56 | 22 |
-| up to 8 packets mixed: here, the whole message | 61 | 26 |
-| both | 71 | 35 |
+| | bits, checksums included | -3 dB | 0 | fading, 0 dB | fading, 3 dB |
+|---|---|---|---|---|---|
+| 16-byte packets, the word predictor before | 558 | 1 | 6 | 1 | 4 |
+| 16-byte packets, the new one | 522 | 1 | 6 | 1 | 4 |
+| one block of up to 64 bytes in 4096 coded bits | 403 | 5 | 6 | 3 | 6 |
 
-- **Mixing the whole message.** One that counts only as a whole is as weak as its weakest stretch, and a fade makes a weak stretch. Bigger groups
-  lost out while every packet counted by itself (TUNING_RESULTS.md); now they win.
-- **Reading twice** is idea 1 of TUNING_RESULTS.md. The bits of a decoded packet show how the channel moved, five times as densely as the known
-  cells. With a third of the bits known, the others carried 7% to 26% more information in three faded recordings.
+Whole messages of 16, on two more sets of noise that were used for nothing else:
+
+| | -3 dB | 0 | fading, 3 dB | fading, 6 dB |
+|---|---|---|---|---|
+| the round before | 0 | 12 | 7 | 12 |
+| now | 11 | 14 | 7 | 13 |
+
+- **One long block.** A message counts only as a whole, so cutting it up gains nothing. A long code gets closer to what the channel can carry, and one
+  checksum does for all. The same 48 bytes at -3 dB: 2 of 8 whole with 1024 coded bits, 4 with 2048, 6 with 4096, and no more with 8192.
+- **The cliff is steep.** At -3 dB, 48 bytes arrive in 6 of 8 and 56 bytes in 2. So every byte saved counts just there.
+- **At -6 dB** 16 bytes arrive in 5 of 8, and 32 in none. That is about a dozen words, a third of what is said.
+- **A core message with the rest on top** (idea 2 of TUNING_RESULTS.md) was the plan for this round. The two would have to share what the link carries:
+  about 690 bits a clip at 0 dB, 500 at -3 and 210 at -6. A core that arrives at -6 dB needs nearly all of that, and the rest would then fail at 0 dB.
 
 ## Where the synthetic voice stops helping
 
@@ -121,14 +127,15 @@ Nothing lost, a third set of recordings, by C6's estimate of the voice's level o
 ## What to do next
 
 1. **A better reading of M4.** Eight clips and one recording a point leave 5 to 10 points to chance. More noise seeds near 0 to 6 dB would settle it.
-2. **Below 0 dB** hardly any message is whole. TUNING_RESULTS.md, idea 2: a sturdy core message, and the rest on top.
-3. **Lock and checksum**, ideas 6 and 4 there: small gains each.
+2. **Fading** is what M4 still misses. Of the 8 recorded at 0 dB in fading, 4 were lost because the receiver never found the hiss: TUNING_RESULTS.md, idea 6.
+3. **Below -3 dB** the message would have to be a third of its size, or be sent for longer than the voice lasts.
+4. **Smaller messages still:** a neural word predictor saves about 15% more and needs a 135 MB model at both ends (`c1_phoneme/README.md`).
 
 ## How it is joined
 
-- One message is one WordCodec stream, cut into 16-byte packets of one C2 block each. Up to 8 blocks are interleaved over up to 14 s
+- One message is one WordCodec stream, sent as one C2 block of up to 64 bytes over up to 14 s, or as several if it is longer
   (`c2_fec/interleave.py`).
-- `Receiver` reads the hiss again (`WmReceiver.reread_hiss`, `InterleavedFec.decode_again`) while packets are missing, up to 3 times.
+- `Receiver` reads the hiss again (`WmReceiver.reread_hiss`, `InterleavedFec.decode_again`) while packets of a longer message are missing, up to 3 times.
 - `Receiver` speaks only when `Heard.whole` and the signal is weak (`plain_above_db`); `rx.info["whole"]` and `rx.info["spoken"]` say so. `PipelineConfig(one_stream=False, whole_only=False)` gives back packets that
   stand alone, where a lost one costs only its own words.
 - With packets that stand alone, C2 doesn't report which it missed. The gaps between slots tell, and each unbroken run of packets is lined up
