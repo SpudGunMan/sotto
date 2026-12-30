@@ -167,4 +167,22 @@ python nascosto/c1_phoneme/tools/measure.py SYNTH --zipa DIR --words DIR --tiny 
 python nascosto/c1_phoneme/tools/measure_classes.py TIMIT GUTENBERG --words DIR
 ```
 
+### The word predictor
+
+`word_tables.npz` (1.7 MB) is what WordCodec packs words with: the chance of each of 65,000 words after the two before it, a
+KenLM trigram model turned into whole numbers. It takes 8.6 bits a word on books and 8.0 on speech it hasn't seen, 9.6 on the test clips.
+[tools/train_word_tables.py](tools/train_word_tables.py) made it and says how, from two parts of the [Common Pile](https://huggingface.co/common-pile):
+- 127 million words of [Project Gutenberg](https://huggingface.co/datasets/common-pile/project_gutenberg) books, in the public domain
+- 99 million words of [talks and videos](https://huggingface.co/datasets/common-pile/youtube) whose makers put them under CC BY
+- made-up amateur radio exchanges
+
+Any book or video that quotes a test clip was left out whole. Both ends need the same table: messages packed with another one can't be read.
+
+| Predictor | Bits a word, test clips | Size (estimated but for the first) |
+|---|---|---|
+| two words back, rare runs dropped: this one | 9.6 | 1.7 MB |
+| two words back, 5 times the runs | 9.1 | about 9 MB |
+| three words back, 19 times the runs | 9.0 | about 30 MB |
+| SmolLM2-135M, a neural model, as it comes | 8.2 | 135 MB at 8 bits a weight |
+
 `pack` and `unpack` need only NumPy.

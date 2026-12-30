@@ -1,4 +1,4 @@
-"""Track 2 unit tests: C1 WordCodec (word/subword + phoneme-escape + sparse anchors)
+"""Track 2 unit tests: C1 WordCodec (words + phoneme-escape + sparse anchors)
 and C6 production anchor-constrained, cue-weighted RX aligner.
 
 SPDX-License-Identifier: MIT
@@ -21,6 +21,8 @@ from nascosto.c1_phoneme import (
     reference_events,
 )
 from nascosto.c1_phoneme import symbols as S
+from nascosto.c1_phoneme.coder import TOTAL
+from nascosto.c1_phoneme.word_codec import _events_to_timed_words, word_tables
 from nascosto.c6_synth import C6Config, HybridSynth
 from nascosto.c6_synth import align as AL
 from nascosto.c6_synth import analysis as A
@@ -252,3 +254,41 @@ def test_c6_cue_weighted_aligner_pins_anchors_and_beats_raw_ssb():
             f"{snr} dB: aligned {np.mean(aligned_scores):.3f} did not beat raw {np.mean(raw_scores):.3f}"
         )
         assert np.mean(aligned_scores) > np.mean(unaligned_scores) + 0.08
+
+
+# --------------------------------------------------------------------- the word predictor
+
+def test_every_word_can_be_coded_after_any_other():
+    wt = word_tables()
+    rng = random.Random(3)
+    for _ in range(40):
+        before, last = (rng.choice((-1, rng.randrange(wt.n_vocab))) for _ in range(2))
+        bucket = rng.randrange((wt.n_vocab + 255) // 256)
+        for cum, freq in (wt.table(before, last), wt.table(before, last, bucket)):
+            assert int(freq.min()) >= 1 and int(freq.sum()) == TOTAL
+            assert np.array_equal(cum, np.cumsum(freq) - freq)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_any_words_survive(seed):
+    rng = random.Random(seed)
+    wt = word_tables()
+    said = [rng.choice(wt.vocab_list) for _ in range(12)] + ["qwyzzik"]
+    rng.shuffle(said)
+    wc = WordCodec(packet_bytes=None, anchor_interval_ms=None)
+    data = wc.pack_words([TimedWord(w, 300 * i, 300 * i + 300) for i, w in enumerate(said)])
+    got = [w[0] for w in wc._read_units(data)[2]]
+    assert got == [w if w in wt.vocab else None for w in said]      # None: spelled in phonemes
+
+
+def test_the_two_words_before_make_a_word_cheaper():
+    wt = word_tables()
+    v = wt.vocab
+    assert wt.bits(v["one"], v["of"], v["the"]) < wt.bits(-1, -1, v["the"])
+    assert wt.bits(v["cq"], v["cq"], v["cq"]) < 4
+
+
+def test_of_words_that_sound_alike_the_likeliest_is_sent():
+    for text, sent in (("i will right a letter", "write"), ("turn write at the corner", "right")):
+        ev = [e for e in WordCodec(espeak=False).unpack(WordCodec(espeak=False).pack_text(text))]
+        assert sent in [w.text for w in _events_to_timed_words(ev)[0]]

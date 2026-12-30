@@ -5,7 +5,7 @@
     got = Receiver().receive(heard)                   C5 -> C2 -> C1 -> C6
     got.pcm
 
-A message is one WordCodec stream, cut into 16-byte packets of one C2 block each. The synthetic voice speaks only when
+A message is one WordCodec stream, cut into as few equal packets as will hold it, one C2 block each. The synthetic voice speaks only when
 all of them have arrived; until then the listener hears the audio as it came: half a message made more word errors than
 plain SSB. With one_stream=False and whole_only=False every packet stands alone, and a lost one costs only its own words.
 
@@ -28,6 +28,7 @@ from nascosto.c2_fec import (
     HissFec,
     InterleaveConfig,
     InterleavedFec,
+    cut,
     group_spans,
     plan_spans,
     slot_weights,
@@ -61,12 +62,13 @@ CARRIERS = (
 
 @dataclass(frozen=True)
 class PipelineConfig:
-    """What the two ends must agree on. Defaults use interleaved length-1024 boxplus polar groups
-    (up to 8 packets, 14 s), and one message per transmission that counts only as a whole."""
+    """What the two ends must agree on. By default a message is one length-4096 boxplus polar block of up to 64 bytes and
+    14 s, or several if it is longer, and it counts only as a whole."""
     carriers: str = "both"
-    packet_bytes: int = 16
+    packet_bytes: int = 16                      # when every packet stands alone; one stream is cut to fit
     anchor_interval_ms: int | None = None       # times inside the message: no words lost without them
-    coded_bits: int = 1024
+    coded_bits: int = 1024                      # of a packet that stands alone
+    message_coded_bits: int = 4096              # of a packet of one stream
     kernel: str = "boxplus"
     spans: tuple[int, ...] = (
         32,
@@ -81,17 +83,15 @@ class PipelineConfig:
     margin: float = 2.5
     next_margin: float = -4.0
     interleaved: bool = True
+    block_sizes: tuple[int, ...] = InterleaveConfig.block_sizes
     list_size: int = 64
+    message_list_size: int = 256
     voiced_cap: float = 2.5
     group_sizes: tuple[int, ...] = (
         1,
         2,
         3,
         4,
-        5,
-        6,
-        7,
-        8,
     )
     mixed_spans: tuple[int, ...] = InterleaveConfig.spans       # for interleaved groups; spans is for blocks on their own
     rereads: int = 3                # how often the hiss is read again with what has been decoded, while packets are missing
@@ -113,8 +113,7 @@ class PipelineConfig:
     def packets(self, events: Sequence[PhonemeEvent]) -> list[bytes]:
         if not self.one_stream:
             return self.codec().packets(events)
-        data, n = self.codec().pack(events), self.packet_bytes
-        return [data[i:i + n] for i in range(0, len(data), n)]
+        return cut(self.codec().pack(events), self.interleaved_fec().cfg)
 
     def fec(self, budget: float = 1.0) -> HissFec:
         return HissFec(HissConfig(
@@ -130,16 +129,19 @@ class PipelineConfig:
         ))
 
     def interleaved_fec(self) -> InterleavedFec:
-        return InterleavedFec(InterleaveConfig(
-            block_bytes=self.packet_bytes,
-            coded_bits=self.coded_bits,
+        cfg = InterleaveConfig(
             kernel=self.kernel,
-            list_size=self.list_size,
             group_sizes=self.group_sizes,
             spans=self.mixed_spans,
             min_block_info=self.min_block_info,
             voiced_cap=self.voiced_cap,
-        ))
+        )
+        if self.one_stream:
+            cfg = replace(cfg, block_sizes=self.block_sizes, coded_bits=self.message_coded_bits, list_size=self.message_list_size)
+        else:
+            cfg = replace(cfg, block_sizes=(self.packet_bytes,), coded_bits=self.coded_bits, list_size=self.list_size,
+                          max_trials_per_12s=120, blind_trials_per_12s=120)
+        return InterleavedFec(cfg)
 
 
 @dataclass
