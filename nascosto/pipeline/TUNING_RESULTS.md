@@ -75,3 +75,23 @@ All runs use the standard `--full` set (8 LibriSpeech clips, crystal8 filter, 50
 ## Next for Claude
 
 - Run `linkbench --full` on additional unseen noise seeds and the full word-error sweep for M1–M4 to confirm whether `min_block_info=2.8` (40/50 packets sent across the 8 clips) gives the best listener WER/STOI tradeoff at 0–6 dB or if a slightly lower/higher `min_block_info` is better for C6.
+
+## Future work
+
+Ideas motivated by measurements from this pass (noting which ones would require touching files outside the `TUNING.md` scope):
+
+1. **Decision-directed Pass-2 hiss channel re-estimation in C5 (`c5_wm_rx/hissrx.py` + `c2_fec/interleave.py`):**
+   - C5 currently estimates the time-frequency channel $h(t, f)$ from the 15 pilot tones (20% of the 75 tones). Once *any* block in an interleaved group passes CRC, its decoded bits turn all 75 tones in those slots (5× the pilot density) into known reference symbols. Re-estimating $h(t, f)$ and local noise variance from those confirmed data bits could lift marginal sibling blocks (and adjacent groups) under `watterson_good` fading with zero TX changes.
+2. **Progressive / two-layer redundancy to bridge the unknown-SNR cliff (`c1_phoneme` + `c2_fec` + `link.py`):**
+   - Because TX does not know RX's SNR, a single fixed `min_block_info` faces an inherent cliff: `2.8` (40 packets) delivers 64–80% at 3–9 dB AWGN but drops to 0% at -3 dB and 0–10% at 0 dB fading, whereas sending ~20 packets decodes even at -3 dB / 0 dB fading. A two-layer code — a high-redundancy base layer carrying core content words (decoding down to -3..0 dB) plus an enhancement layer carrying remaining words and fine timing/prosody (decoding at 3–9 dB) — would eliminate the all-or-nothing cliff without hurting 3–9 dB throughput.
+3. **Importance-ordered packet selection instead of tail truncation (`c1_phoneme` + `pipeline/link.py`):**
+   - When `min_block_info` holds back packets (40 of 50 sent across the 8 clips), `link.py` currently drops packets from the *end* of the clip. Dropping low-information filler words or thinning `WordCodec` timing anchors adaptively only when `n_sent < n_asked` would preserve full-utterance coverage for C6 instead of leaving the tail of long phrases uncovered.
+4. **C1 syntax / dictionary validation as implicit parity for Polar SCL (`c1_phoneme` + `c2_fec`):**
+   - Testing `crc_bits=12` gained +2–3 packets at 3 dB but was rejected due to 1 false alarm. `WordCodec` packets carry strong structural constraints (valid vocabulary indices, monotonic timestamps, valid bit-packing). Using a fast C1 validity check alongside a 12-bit CRC (or rescoring the `L=64` SCL list with a tiny unigram/bigram prior) could reclaim those ~4 bits of CRC overhead (~0.5 dB coding gain) while keeping `wrong == 0`.
+5. **Psychoacoustic per-tone water-filling of hiss power (`c3_wm_tx/hiss.py`):**
+   - The 75-tone spectral `slot_weights()` analysis exposed large speaker-to-speaker capacity gaps at identical SNR (e.g., `libri_6313_f` yields half the hiss MI of `libri_3081_f` because her upper-band harmonics collide with the fixed `UNDER_SPEECH` tilt). Adapting per-tone hiss power to each frame's masking threshold (building on the psychoacoustic work in PR #230) within the same audibility budget would boost weak speakers automatically — and C5's MRC weighting already exploits per-tone SNR gains out of the box.
+6. **Frequency-diversity acquisition for 0 dB / -3 dB fading (`c5_wm_rx/hissrx.py`):**
+   - A simple 2-sub-band incoherent fallback underperformed wideband acquisition, but `watterson_good` lock at 0 dB still dips to 50% on seed 100 when a selective notch hits part of the band. Scoring 3–4 overlapping ~400 Hz sub-bands weighted by local pilot coherence (joint peak + `pilot_z`) could recover the remaining 0 dB fading lock misses without raising unmarked-speech false locks.
+7. **End-to-end `min_block_info` sweep against M1–M4 WER/STOI (`pipeline/sweep.py`):**
+   - Packet share is only an intermediate metric; sweeping `min_block_info` across `{2.2, 2.5, 2.8, 3.2}` on the full C6 synthesis + Whisper WER benchmark will determine whether C6 prefers slightly higher packet count at 6–9 dB or higher reliability at 0–3 dB.
+
