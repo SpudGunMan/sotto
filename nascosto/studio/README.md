@@ -40,7 +40,7 @@ or record a take by hand; words land about 2 s off otherwise.
 
 Phonemes come from one of:
 
-- **Typed words**: type what you said in the Codec tab. The words are spread over the speech in the take by SottoTTS's expected word lengths, and C6's aligner lines them up on receive. No model needed.
+- **Typed words**: type what you said in the box beside Encode (Encode asks for it if it's empty). The words are spread over the speech in the take by SottoTTS's expected word lengths, and C6's aligner lines them up on receive. No model needed.
 - **C1's recognizer**: ZIPA small CTC, as in [c1_phoneme/README.md](../c1_phoneme/README.md). Point the Codec tab at the unpacked `sherpa-onnx-zipa-small-crctc-…` folder; it needs `pip install sherpa-onnx kaldi_native_fbank`. The model stays loaded between takes.
 - **Test pattern** (stand-in only): known bytes, so Decode can count how many blocks came back right.
 

@@ -79,7 +79,8 @@ def test_hold_to_record(app, win):
 def test_encode_send_loopback_and_decode(app, win):
     win.session.set_take("recorded", Take(0.3 * np.sin(np.arange(16000) / 16000 * 2 * np.pi * 300)))
     win._show_take("recorded")
-    win.encode()
+    win.text_edit.setText("testing one two")
+    win.encode_btn.click()
     assert wait_for(app, lambda: win.session.takes["marked"] is not None and "encode" not in win.busy)
     assert win.send_btn.isEnabled()                      # no radio control: Send plays to the transmitter
     win.send()
@@ -99,6 +100,29 @@ def test_send_needs_transmit_enabled_with_rigctl(app, win):
     win.tx_enabled.setChecked(True)
     assert win.send_btn.isEnabled()
     assert "keys the radio" in win.send_btn.text()
+
+
+def test_encode_without_words_says_so(app, win, capsys):
+    win.session.set_take("recorded", Take(np.full(16000, 0.1, np.float32)))
+    win._show_take("recorded")
+    win.encode_btn.click()
+    assert "type what you said" in win.rows["recorded"].info.text()
+    assert "type what you said" in capsys.readouterr().err
+    assert win.session.takes["marked"] is None
+
+
+def test_failed_encode_shows_beside_the_take(app, win, monkeypatch):
+    def broken(*_, **__):
+        raise ImportError("no module named something")
+    monkeypatch.setattr(win.session.codec, "encode", broken)
+    win.session.set_take("recorded", Take(np.full(16000, 0.1, np.float32)))
+    win._show_take("recorded")
+    win.text_edit.setText("hello")
+    win.encode_btn.click()
+    assert win.encode_btn.text() == "Encoding…"
+    assert wait_for(app, lambda: "encode" not in win.busy)
+    assert "no module named something" in win.rows["recorded"].info.text()
+    assert win.encode_btn.isEnabled()
 
 
 def test_waveform_survives_bad_samples(app):

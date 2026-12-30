@@ -13,6 +13,7 @@ the bottom says what happened.
 """
 from __future__ import annotations
 
+import sys
 import traceback
 from typing import Callable
 
@@ -63,6 +64,11 @@ PHONEME_SOURCES = (
     ("c1", "C1's recognizer (ZIPA model)"),
     ("pattern", "Test pattern (link check, stand-in only)"),
 )
+STEP_ROW = {                             # where a step's failure shows
+    "encode": "recorded",
+    "decode": "received",
+    "send": "marked",
+}
 COLORS = {
     "recorded": "#3d8fe0",
     "marked": "#d08a2c",
@@ -151,6 +157,7 @@ class MainWindow(QMainWindow):
             session.on_log = self.bridge.line.emit
         self.pool = QThreadPool.globalInstance()
         self.busy: set[str] = set()
+        self._jobs: list[Job] = []
         self._rec_cap = None
         self._rx_cap = None
         self._play_key: str | None = None
@@ -194,7 +201,14 @@ class MainWindow(QMainWindow):
 
         self.encode_btn = QPushButton("Encode ▸")
         self.encode_btn.clicked.connect(self.encode)
-        self.rows["recorded"].actions.addStretch(1)
+        self.text_edit = QLineEdit()
+        self.text_edit.setPlaceholderText("Type what you said, then press Encode")
+        self.text_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)    # so Space records until it's clicked
+        self.text_edit.textChanged.connect(self._text_changed)
+        self.text_edit.returnPressed.connect(self.encode)
+        self.said_label = QLabel("What you said")
+        self.rows["recorded"].actions.addWidget(self.said_label)
+        self.rows["recorded"].actions.addWidget(self.text_edit, 1)
         self.rows["recorded"].actions.addWidget(self.encode_btn)
 
         self.send_btn = QPushButton("Send")
@@ -238,6 +252,7 @@ class MainWindow(QMainWindow):
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(2000)
+        self.log.setMinimumHeight(70)
         self.log.setFont(QFont("monospace", 9))
         rl.addWidget(self.log, 1)
         root.addWidget(right)
@@ -392,10 +407,6 @@ class MainWindow(QMainWindow):
         for k, label in PHONEME_SOURCES:
             self.phon_box.addItem(label, k)
         self.phon_box.currentIndexChanged.connect(self._codec_changed)
-        self.text_edit = QPlainTextEdit()
-        self.text_edit.setPlaceholderText("What you said, for 'Typed words'")
-        self.text_edit.setMaximumHeight(90)
-        self.text_edit.textChanged.connect(self._text_changed)
         self.model_dir = QLineEdit()
         self.model_dir.setPlaceholderText("folder of sherpa-onnx-zipa-small-crctc-…")
         self.model_dir.editingFinished.connect(self._codec_changed)
@@ -410,7 +421,6 @@ class MainWindow(QMainWindow):
         self.codec_label.setWordWrap(True)
         f.addRow("Codec", self.codec_kind)
         f.addRow("Phonemes from", self.phon_box)
-        f.addRow("Words", self.text_edit)
         f.addRow("C1 model", mrow)
         f.addRow(self.synth_box)
         f.addRow(self.codec_label)
@@ -468,7 +478,7 @@ class MainWindow(QMainWindow):
         self.tx_enabled.setChecked(False)
         _select(self.codec_kind, s.codec.kind)
         _select(self.phon_box, s.codec.phonemes)
-        self.text_edit.setPlainText(s.codec.text)
+        self.text_edit.setText(" ".join(s.codec.text.split()))
         self.model_dir.setText(s.codec.c1_model_dir)
         self.synth_box.setChecked(s.codec.synth)
         self.snr.setValue(s.channel.snr_db)
@@ -612,11 +622,12 @@ class MainWindow(QMainWindow):
         self._save()
         self.session.set_codec(None)            # rebuilt on the next encode or decode
         self.codec_label.setText("")
+        self._refresh_buttons()
 
     def _text_changed(self):
         if self._loading:
             return
-        self.s.codec.text = self.text_edit.toPlainText()
+        self.s.codec.text = self.text_edit.text()
         cod = self.session._codec
         if cod is not None and hasattr(cod, "text"):
             cod.text = self.s.codec.text
@@ -669,7 +680,12 @@ class MainWindow(QMainWindow):
 
     # ================================================================ steps
     def encode(self):
-        if "encode" in self.busy:
+        if "encode" in self.busy or not self.encode_btn.isEnabled():
+            return
+        if self.s.codec.phonemes == "text" and self.s.codec.kind != "passthrough" and not self.s.codec.text.strip():
+            self._show_problem("recorded", "Encode needs the words: type what you said in the box below, "
+                                           "or pick C1's recognizer in the Codec tab.")
+            self.text_edit.setFocus()
             return
         self._run("encode", self.session.encode, lambda r: (self._show_take("marked"), self._show_codec()))
 
@@ -793,6 +809,7 @@ class MainWindow(QMainWindow):
     def _show_take(self, key: str):
         t = self.session.takes[key]
         row = self.rows[key]
+        row.info.setStyleSheet("")
         if t is None:
             row.wave.set_pcm(None)
             row.info.setText("")
@@ -812,6 +829,11 @@ class MainWindow(QMainWindow):
     def _refresh_buttons(self):
         t = self.session.takes
         sending = "send" in self.busy
+        self.encode_btn.setText("Encoding…" if "encode" in self.busy else "Encode ▸")
+        self.decode_btn.setText("Decoding…" if "decode" in self.busy else "Decode ▸")
+        typed = self.s.codec.phonemes == "text"
+        self.said_label.setEnabled(typed)
+        self.text_edit.setEnabled(typed)
         self.encode_btn.setEnabled(t["recorded"] is not None and "encode" not in self.busy and not sending)
         self.sim_btn.setEnabled(t["marked"] is not None and not sending)
         self.decode_btn.setEnabled(t["received"] is not None and "decode" not in self.busy and not self.session.receiving)
@@ -851,19 +873,32 @@ class MainWindow(QMainWindow):
 
     def _append_log(self, line: str):
         self.log.appendPlainText(line)
+        print(line, file=sys.stderr, flush=True)      # and in the terminal it was started from
+
+    def _show_problem(self, key: str, text: str):
+        """Beside the step that failed, as well as in the log."""
+        info = self.rows[key].info
+        info.setText("⚠ " + text.splitlines()[0])
+        info.setStyleSheet("color:#c02020; font-weight:bold;")
+        self._append_log(text)
 
     def _run(self, tag: str, fn, on_done=None, on_progress=None, quiet=False):
         if tag in self.busy:
             return
         self.busy.add(tag)
+        if tag in STEP_ROW:
+            self._show_take(STEP_ROW[tag])        # clears what the last try left there
         if not quiet:
             self.state_label.setText(f"{tag}…")
         self._refresh_buttons()
 
         def finish(result=None, error=None):
             self.busy.discard(tag)
+            self._jobs.remove(job)
             if error is not None:
-                if not quiet:
+                if tag in STEP_ROW:
+                    self._show_problem(STEP_ROW[tag], f"{tag} failed: {error}")
+                elif not quiet:
                     self._append_log(f"{tag} failed: {error}")
             elif on_done is not None:
                 on_done(result)
@@ -873,9 +908,7 @@ class MainWindow(QMainWindow):
 
         job = Job(fn, lambda r: finish(r), lambda e: finish(error=e),
                   on_progress or (None if quiet else (lambda m: self.state_label.setText(m))))
-        self._jobs = getattr(self, "_jobs", [])
-        self._jobs.append(job)                    # keep the signal objects alive
-        self._jobs = self._jobs[-20:]
+        self._jobs.append(job)                    # keeps its signals alive until it has finished
         self.pool.start(job)
 
     def closeEvent(self, ev):
