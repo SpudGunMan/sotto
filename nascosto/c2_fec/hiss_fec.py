@@ -19,7 +19,7 @@ from typing import Sequence
 
 import numpy as np
 
-from ..c3_wm_tx.hiss import PERIOD, SLOT, UNDER_SPEECH, Loudness
+from ..c3_wm_tx.hiss import N_TONES, PERIOD, SLOT, TONES, UNDER_SPEECH, Loudness
 from ..contracts import HISS_LLR_PER_NAT, HISS_SLOT_BITS, WM_MAX_BITS, DecodedBlock, HissSlotRx, HissSlotTx, WmSlotRx, WmSlotTx
 from . import framing, polar
 from .transport import PayloadTooLong
@@ -126,14 +126,14 @@ def _unframe(info: np.ndarray, cfg: HissConfig):
 
 
 def slot_weights(pcm: np.ndarray, voiced_mask: Sequence[bool] | None = None,
-                 voiced_bonus: float = 0.015) -> np.ndarray:
-    """Per-slot relative channel capacity weight (Shannon-capacity proxy of hiss over nominal 0 dB
-    noise + voice self-interference, plus optional Mode H voiced bonus) for energy-adaptive block
-    span selection at TX.
+                 voiced_bonus: float = 0.005) -> np.ndarray:
+    """Per-slot relative channel capacity weight (75-tone spectral Shannon-capacity proxy of hiss
+    over nominal 0 dB noise + per-tone TX voice self-interference, plus optional Mode H voiced bonus)
+    for energy-adaptive and interleaved block planning at TX.
 
-    Normalized against the clip's 300-2700 Hz speech power so quiet clips/stretches naturally receive
-    lower weights and longer spans while loud/voiced stretches receive short spans. Typical slots
-    average ~0.035-0.055; tune `HissConfig.energy_budget` accordingly (e.g. ~5.0-7.5 for 16-byte blocks)."""
+    Normalized against the clip's 300-2700 Hz speech power and scaled to ~0.03-0.055 per slot
+    so quiet stretches and clips with dense upper-band (1300-2656 Hz) voice harmonics naturally
+    receive lower weights than cleaner stretches."""
     y = np.asarray(pcm, float)
     n_slots = len(y) // SLOT
     if n_slots == 0:
@@ -147,12 +147,16 @@ def slot_weights(pcm: np.ndarray, voiced_mask: Sequence[bool] | None = None,
     if len(sp) < n_ms:
         sp = np.pad(sp, (0, n_ms - len(sp)))
         pa = np.pad(pa, (0, n_ms - len(pa)))
-    sp_scale = float(np.mean(UNDER_SPEECH ** 2))
+    sp_s = sp.reshape(n_slots, ms_per_slot).mean(1)
+    pa_s = pa.reshape(n_slots, ms_per_slot).mean(1)
+    win = np.hanning(SLOT)
+    frames = y[:n_slots * SLOT].reshape(n_slots, SLOT) * win[None, :]
+    spec = np.abs(np.fft.rfft(frames, axis=1)[:, TONES]) ** 2 * (2.0 / (SLOT * float(np.sum(win ** 2))))
     sig_band = np.convolve(y, Loudness.BAND, "same")
-    clip_rms2 = float(np.mean(sig_band ** 2)) + 1e-12
-    v_ms = (sig_band[:n_ms * 16] ** 2).reshape(n_ms, 16).mean(1)
-    h_pwr = sp ** 2 * sp_scale + pa ** 2
-    w = np.log2(1.0 + h_pwr / (clip_rms2 + 0.5 * v_ms)).reshape(n_slots, ms_per_slot).mean(1)
+    clip_pwr = float(np.mean(sig_band ** 2)) + 1e-12
+    n0_tone = clip_pwr / N_TONES
+    h_tone = ((sp_s[:, None] * UNDER_SPEECH[None, :] + pa_s[:, None]) ** 2) / N_TONES
+    w = 0.012 * 0.8 * np.sum(np.log2(1.0 + h_tone / (n0_tone + spec)), axis=1)
     if voiced_mask is not None and voiced_bonus > 0:
         vm = np.asarray(voiced_mask[:n_slots], float)
         w = w + voiced_bonus * vm
