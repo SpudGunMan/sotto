@@ -37,6 +37,7 @@ jobs:
             soundfile \
             pystoi \
             pesq \
-            pytest
+            pytest \
+            pytest-xdist
       - name: unit gates
-        run: python -m pytest -q nascosto/tests
+        run: python -m pytest -q -n auto --dist loadgroup --durations=10 nascosto/tests

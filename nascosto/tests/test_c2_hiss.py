@@ -17,8 +17,10 @@ def message(n, seed=3):
     return np.random.default_rng(seed).bytes(n)
 
 
-def hiss_rx(tx, nats=3.0, noise=0.0, shift=0, rng=np.random.default_rng(1)):
-    """Received hiss slots: LLRs whose mean is nats, with that much noise on top."""
+def hiss_rx(tx, nats=3.0, noise=0.0, shift=0, rng=None):
+    """Received hiss slots: LLRs whose mean is nats, with that much noise on top.
+    The same noise in every test, whichever ran before it."""
+    rng = rng or np.random.default_rng(1)
     x = nats * (2 * np.array([t.bits for t in tx]).reshape(-1, 120) - 1) + noise * rng.normal(size=(len(tx), 120))
     q = np.clip(np.round(64 * x), -127, 127).astype(int)
     return [HissSlotRx(t.slot_idx + shift, tuple(v), 0.0, 0.0) for t, v in zip(tx, q.tolist())]
@@ -29,7 +31,8 @@ def weak(tx, nats, **kw):
     return hiss_rx(tx, nats, (2 * nats) ** 0.5, **kw)
 
 
-def wm_rx(tx, nats=3.0, noise=0.0, shift=0, rng=np.random.default_rng(2)):
+def wm_rx(tx, nats=3.0, noise=0.0, shift=0, rng=None):
+    rng = rng or np.random.default_rng(2)
     out = []
     for t in tx:
         x = nats * (2 * np.array(t.bits) - 1) + noise * rng.normal(size=t.n_bits)
