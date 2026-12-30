@@ -1,0 +1,506 @@
+"""Interleaved multi-block polar FEC over C3's hiss and Mode H (contract version 3).
+
+Several 16-byte packets share one stretch of slots so strong and weak seconds average out:
+place (slot s, column c) of a group of G blocks goes to block (s + c) % G, and each block's
+places cycle through its length-N polar codeword with a golden-ratio stride.
+
+Each group uses an orthogonal whitening seed derived from (span, G). The receiver ranks
+candidate (start, span, G) windows by the repeated-bit coherence statistic (squared sum of
+aligned LLRs minus sum of squares, normalized to a z-score) and polar-decodes the likeliest
+candidates first, confirming blocks with CRC + framing.surprise().
+
+Each decoded block k in 0..G-1 of a group [a, a + span) is reported with its proportional
+contiguous sub-interval [a + (k * span) // G, a + ((k + 1) * span) // G - 1], so adjacent
+blocks meet cleanly, any lost block inside a group leaves a gap for runs_from_blocks(), and
+timed_events() receives an accurate per-packet slot position.
+SPDX-License-Identifier: MIT
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import lru_cache
+import math
+from typing import Sequence
+
+import numpy as np
+
+from nascosto.contracts import (
+    HISS_LLR_PER_NAT,
+    HISS_SLOT_BITS,
+    WM_MAX_BITS,
+    DecodedBlock,
+    HissSlotRx,
+    HissSlotTx,
+    WmSlotRx,
+    WmSlotTx,
+)
+
+from . import framing, hiss_fec, polar
+
+COLS = HISS_SLOT_BITS + WM_MAX_BITS
+HISS_COLS = HISS_SLOT_BITS
+WM_LLR_PER_NAT = 16
+STEP = 32
+_SEED_TAG = 0x49000000
+
+
+@dataclass(frozen=True)
+class InterleaveConfig:
+    """Shared TX/RX layout parameters and receiver thresholds for interleaved polar groups."""
+    block_bytes: int = 16
+    coded_bits: int = 1024
+    kernel: str = "boxplus"
+    list_size: int = 64
+    crc_bits: int = 16
+    group_sizes: tuple[int, ...] = (
+        1,
+        2,
+        3,
+        4,
+    )
+    spans: tuple[int, ...] = (
+        32,
+        64,
+        96,
+        128,
+        160,
+        192,
+        224,
+        256,
+    )
+    min_slots_per_block: int = 32
+    min_block_info: float = 2.8         # in the units of slot_weights() passed to plan()
+    voiced_trust: float = 0.6
+    voiced_cap: float = 2.5             # per-bit tanh soft-clip (nats) for Mode H LLRs
+    first_threshold: float = 3.5        # surprise (bits) to confirm a group from one block
+    blind_first_threshold: float = 7.5  # higher bar when pattern_row is None (every slot tried)
+    group_threshold: float = 1.0        # surprise (bits) for sibling blocks in a confirmed group
+    min_probe_info: float = 72.0        # skip candidates whose best block holds less soft MI
+    medium_coherence_z: float = 2.5
+    strong_coherence_z: float = 4.0
+    max_trials_per_12s: int = 280
+
+    def __post_init__(self):
+        if self.crc_bits not in framing.CRC_POLY:
+            raise ValueError(f"crc_bits must be one of {sorted(framing.CRC_POLY)}: {self.crc_bits}")
+        if self.coded_bits < 64 or self.coded_bits & (self.coded_bits - 1):
+            raise ValueError(f"coded_bits must be a power of two >= 64: {self.coded_bits}")
+        if self.kernel not in polar.KERNELS:
+            raise ValueError(f"kernel must be one of {polar.KERNELS}: {self.kernel}")
+        if not self.group_sizes or any(g < 1 for g in self.group_sizes):
+            raise ValueError(f"group_sizes must contain positive integers: {self.group_sizes}")
+        if not self.spans or any(s < STEP or s % STEP for s in self.spans):
+            raise ValueError(f"spans must be multiples of {STEP}: {self.spans}")
+
+    @property
+    def info_bits(self) -> int:
+        return self.block_bytes * 8 + self.crc_bits
+
+
+@dataclass(frozen=True)
+class Group:
+    """One interleaved group of n_blocks packets spanning [start_slot, start_slot + span)."""
+    start_slot: int
+    span: int
+    n_blocks: int
+
+
+@dataclass(frozen=True)
+class Found:
+    """One decoded packet inside an interleaved group."""
+    start_slot: int
+    end_slot: int               # one past the last slot of the group
+    n_blocks: int               # group size G
+    order_in_group: int         # 0 .. G - 1
+    payload: bytes
+    margin: float
+    quality: float
+
+
+@lru_cache(maxsize=None)
+def _layout(span: int, g: int, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """For each place of a stretch: its block index (0..g-1) and coded bit index (0..n-1)."""
+    block = (np.arange(span)[:, None] + np.arange(COLS)[None, :]) % g
+    coded = np.empty((span, COLS), np.int64)
+    st = polar.stride(n)
+    for b in range(g):
+        hiss = block[:, :HISS_COLS] == b
+        modeh = block[:, HISS_COLS:] == b
+        nh = int(hiss.sum())
+        nm = int(modeh.sum())
+        idx = np.arange(nh + nm) * st % n
+        coded[:, :HISS_COLS][hiss] = idx[:nh]
+        coded[:, HISS_COLS:][modeh] = idx[nh:]
+    return block.ravel(), coded.ravel()
+
+
+def _whitening(span: int, g: int) -> np.ndarray:
+    return hiss_fec._whitening(span, _SEED_TAG | span << 8 | g)
+
+
+def _pairs(max_span: int, cfg: InterleaveConfig) -> list[tuple[int, int]]:
+    return [
+        (s, g)
+        for s in cfg.spans
+        if s <= max_span
+        for g in cfg.group_sizes
+        if s >= cfg.min_slots_per_block * g
+    ]
+
+
+def _info(soft: np.ndarray) -> np.ndarray:
+    """Estimated bits of mutual information carried by soft LLR values (in nats)."""
+    a = np.minimum(np.abs(soft), 50.0)
+    e = np.exp(-a)
+    return np.sum(1.0 - (np.log1p(e) + a * e / (1.0 + e)) / math.log(2.0), axis=-1)
+
+
+def _frame_block(data: bytes, cfg: InterleaveConfig) -> np.ndarray:
+    """Pad a short block to block_bytes and XOR padding count into the CRC."""
+    pad = cfg.block_bytes - len(data)
+    if pad < 0:
+        raise ValueError(f"packet length {len(data)} exceeds block_bytes {cfg.block_bytes}")
+    bits = np.unpackbits(np.frombuffer(data + bytes(pad), np.uint8))
+    c = int(framing.crc(bits, cfg.crc_bits)[0]) ^ pad
+    crc_bits = [(c >> i) & 1 for i in range(cfg.crc_bits - 1, -1, -1)]
+    return np.concatenate([bits, crc_bits]).astype(np.uint8)
+
+
+def _unframe_blocks(info: np.ndarray, cfg: InterleaveConfig):
+    """(n, info_bits) -> (crc_ok mask, pad counts, packed byte rows)."""
+    nb = 8 * cfg.block_bytes
+    got = info[:, nb:].astype(np.int64) @ (1 << np.arange(cfg.crc_bits - 1, -1, -1))
+    pad = framing.crc(info[:, :nb], cfg.crc_bits) ^ got
+    data = np.packbits(info[:, :nb], axis=1)
+    ok = pad < cfg.block_bytes
+    ok &= ((np.arange(cfg.block_bytes) < cfg.block_bytes - pad[:, None]) | (data == 0)).all(1)
+    return ok, pad, data
+
+
+def plan(weights: np.ndarray, n_blocks: int, cfg: InterleaveConfig = InterleaveConfig()) -> list[Group]:
+    """Partition slots into interleaved groups maximizing the minimum per-block weight;
+    among ties, prefer the fewest groups (and widest smallest span). Drops excess blocks
+    from the end when the poorest block would fall below cfg.min_block_info."""
+    units = len(weights) // STEP
+    if units <= 0 or n_blocks <= 0:
+        return []
+    cum = np.concatenate([[0.0], np.cumsum(np.maximum(np.asarray(weights, float), 0.0))])
+    moves = [(s // STEP, s, g) for s, g in _pairs(units * STEP, cfg)]
+    if not moves:
+        return []
+    max_cap = min(n_blocks, units * STEP // cfg.min_slots_per_block)
+    if max_cap <= 0:
+        return []
+
+    def each(t: int, s: int, g: int) -> float:
+        return float(cum[t * STEP + s] - cum[t * STEP]) / g
+
+    worst = np.full((units + 1, max_cap + 1), -1.0)
+    worst[0, 0] = math.inf
+    for t in range(units):
+        for k in range(max_cap):
+            if worst[t, k] < 0:
+                continue
+            wk = worst[t, k]
+            for du, s, g in moves:
+                nt, nk = t + du, k + g
+                if nt <= units and nk <= max_cap:
+                    val = min(wk, each(t, s, g))
+                    if val > worst[nt, nk]:
+                        worst[nt, nk] = val
+
+    # Pick the largest block count m whose worst block meets min_block_info; fall back to m=1 if nothing meets it.
+    chosen_m = 0
+    for m in range(max_cap, 0, -1):
+        if worst[units, m] >= cfg.min_block_info:
+            chosen_m = m
+            break
+    if chosen_m == 0:
+        for m in range(1, max_cap + 1):
+            if worst[units, m] >= 0:
+                chosen_m = m
+                break
+    if chosen_m == 0:
+        return []
+
+    floor = worst[units, chosen_m]
+    best: dict[tuple[int, int], tuple[int, int]] = {(0, 0): (0, 10 ** 9)}
+    came: dict[tuple[int, int], tuple[int, int, int, int]] = {}
+    for t in range(units):
+        for k in range(chosen_m):
+            if (t, k) not in best:
+                continue
+            bt, bmin = best[t, k]
+            for du, s, g in moves:
+                to = (t + du, k + g)
+                if to[0] > units or to[1] > chosen_m or each(t, s, g) < floor - 1e-9:
+                    continue
+                cand = (bt - 1, min(bmin, s))
+                if to not in best or cand > best[to]:
+                    best[to] = cand
+                    came[to] = (t, k, s, g)
+    out: list[Group] = []
+    at = (units, chosen_m)
+    while at[1]:
+        t, k, s, g = came[at]
+        out.append(Group(t * STEP, s, g))
+        at = (t, k)
+    return out[::-1]
+
+
+def encode(packets: Sequence[bytes], groups: Sequence[Group], n_slots: int,
+           cfg: InterleaveConfig = InterleaveConfig()) -> np.ndarray:
+    """Encode packets into a [n_slots, 168] bit matrix; slots outside every group are 0."""
+    need = sum(g.n_blocks for g in groups)
+    if len(packets) != need:
+        raise ValueError(f"expected {need} packets for groups, got {len(packets)}")
+    out = np.zeros((n_slots, COLS), np.uint8)
+    at = 0
+    for grp in groups:
+        info = np.stack([_frame_block(p, cfg) for p in packets[at:at + grp.n_blocks]])
+        at += grp.n_blocks
+        coded = polar.encode(info, cfg.coded_bits, None)
+        block, index = _layout(grp.span, grp.n_blocks, cfg.coded_bits)
+        bits = coded[block, index] ^ _whitening(grp.span, grp.n_blocks)
+        out[grp.start_slot:grp.start_slot + grp.span] = bits.reshape(-1, COLS)
+    return out
+
+
+def _try(soft: np.ndarray, cfg: InterleaveConfig) -> list[tuple[bytes, float, float] | None]:
+    """Polar-decode each row of soft [batch, N] -> (payload, surprise_margin, quality) or None."""
+    out: list[tuple[bytes, float, float] | None] = []
+    guesses = polar.decode(soft, cfg.info_bits, cfg.list_size, cfg.kernel, 0.8, None)
+    for s, guess in zip(soft, guesses):
+        ok, pad, data = _unframe_blocks(guess, cfg)
+        if not ok.any():
+            out.append(None)
+            continue
+        idx = np.flatnonzero(ok)
+        info = guess[idx].astype(np.uint8)
+        coded = polar.encode(info, cfg.coded_bits, None)
+        margin = framing.surprise(np.repeat(s[None], len(info), 0), coded, cfg.info_bits)
+        i = int(np.argmax(margin))
+        p_len = cfg.block_bytes - int(pad[idx[i]])
+        c_row = coded[i]
+        qual = float((s * (2.0 * c_row - 1.0)).sum() / (np.abs(s).sum() + 1e-12))
+        out.append((bytes(data[idx[i], :p_len]), float(margin[i]), qual))
+    return out
+
+
+def decode(llr: np.ndarray, pattern_row: int | None,
+           cfg: InterleaveConfig = InterleaveConfig()) -> list[Found]:
+    """Decode interleaved groups from [slots, 168] LLRs in nats (positive favours 1).
+
+    When pattern_row is given (from C5's hiss lock), candidate group starts align to the
+    sender's mod-32 slot grid. When pattern_row is None (Mode H alone), every slot is searched
+    and the stricter blind_first_threshold is enforced."""
+    llr = np.asarray(llr, float)
+    n, N = len(llr), cfg.coded_bits
+    if n < STEP or not np.any(llr):
+        return []
+
+    blind = pattern_row is None
+    first_thr = cfg.blind_first_threshold if blind else cfg.first_threshold
+    start_step = 1 if blind else STEP
+    start_off = 0 if blind else (-int(pattern_row)) % STEP
+
+    def soft_of(a: int, s: int, g: int, power: int = 1) -> np.ndarray:
+        block, index = _layout(s, g, N)
+        v = llr[a:a + s].ravel()
+        v = v * (1.0 - 2.0 * _whitening(s, g)) if power == 1 else v ** power
+        return np.bincount(block * N + index, v, g * N)
+
+    cands: list[tuple[float, int, int, int]] = []
+    for s, g in _pairs(n, cfg):
+        for a in range(start_off, n - s + 1, start_step):
+            one = soft_of(a, s, g)
+            if float(_info(one.reshape(g, N)).max()) < cfg.min_probe_info:
+                continue
+            two = soft_of(a, s, g, 2)
+            four = soft_of(a, s, g, 4)
+            var = 2.0 * float(two @ two - four.sum())
+            z = float(one @ one - two.sum()) / math.sqrt(var) if var > 0 else 0.0
+            cands.append((z, s, g, a))
+    cands.sort(reverse=True)
+
+    left = max(cfg.max_trials_per_12s, round(cfg.max_trials_per_12s * n / 375))
+    covered = np.zeros(n, bool)
+    found: list[Found] = []
+    later: list[tuple[int, int, int, dict[int, tuple[bytes, float, float] | None]]] = []
+
+    def sure(tried: dict[int, tuple[bytes, float, float] | None]) -> bool:
+        m = [r[1] for r in tried.values() if r is not None]
+        if any(x >= first_thr for x in m):
+            return True
+        if not blind and sum(x >= cfg.group_threshold for x in m) > 1:
+            return True
+        return blind and sum(x >= cfg.first_threshold for x in m) > 1
+
+    def _accept_group(a: int, s: int, g: int, soft: np.ndarray,
+                      tried: dict[int, tuple[bytes, float, float] | None]) -> None:
+        nonlocal left
+        rest = [j for j in range(g) if j not in tried]
+        if rest:
+            tried.update(zip(rest, _try(soft[rest], cfg)))
+            left -= len(rest)
+        covered[a:a + s] = True
+        for j in range(g):
+            res = tried.get(j)
+            if res is not None and res[1] >= cfg.group_threshold:
+                found.append(Found(a, a + s, g, j, res[0], res[1], res[2]))
+
+    def probe(a: int, s: int, g: int, tried: dict[int, tuple[bytes, float, float] | None], count: int) -> None:
+        nonlocal left
+        if covered[a:a + s].any() or left <= 0:
+            return
+        soft = soft_of(a, s, g).reshape(g, N)
+        order = [int(b) for b in np.argsort(-_info(soft)) if int(b) not in tried]
+        take = order[:min(count, left)]
+        if not take:
+            return
+        results = _try(soft[take], cfg)
+        left -= len(take)
+        for b, res in zip(take, results):
+            tried[b] = res
+        if sure(tried):
+            _accept_group(a, s, g, soft, tried)
+            return
+        if len(tried) < g:
+            later.append((a, s, g, tried))
+
+    # Fast path: high/medium-coherence candidates probed immediately; low-coherence single probes batched in chunks of 16
+    low_queue: list[tuple[int, int, int]] = []
+    for z, s, g, a in cands:
+        if left <= 0:
+            break
+        if z >= cfg.strong_coherence_z:
+            probe(a, s, g, {}, g)
+        elif z >= cfg.medium_coherence_z:
+            probe(a, s, g, {}, 2)
+        else:
+            low_queue.append((a, s, g))
+
+    def _run_batched_single(items: list[tuple[int, int, int, dict[int, tuple[bytes, float, float] | None]]]) -> None:
+        nonlocal left
+        idx = 0
+        while idx < len(items) and left > 0:
+            batch_meta = []
+            batch_soft = []
+            while idx < len(items) and len(batch_meta) < min(16, left):
+                a, s, g, tried = items[idx]
+                idx += 1
+                if covered[a:a + s].any():
+                    continue
+                soft = soft_of(a, s, g).reshape(g, N)
+                order = [int(b) for b in np.argsort(-_info(soft)) if int(b) not in tried]
+                if not order:
+                    continue
+                b = order[0]
+                batch_meta.append((a, s, g, tried, soft, b))
+                batch_soft.append(soft[b])
+            if not batch_soft:
+                break
+            results = _try(np.stack(batch_soft), cfg)
+            left -= len(batch_soft)
+            for (a, s, g, tried, soft, b), res in zip(batch_meta, results):
+                if covered[a:a + s].any():
+                    continue
+                tried[b] = res
+                if sure(tried):
+                    _accept_group(a, s, g, soft, tried)
+                elif len(tried) < g:
+                    later.append((a, s, g, tried))
+
+    _run_batched_single([(a, s, g, {}) for a, s, g in low_queue])
+    second_pass = list(later)
+    later.clear()
+    _run_batched_single(second_pass)
+    return sorted(found, key=lambda f: (f.start_slot, f.order_in_group))
+
+
+def group_spans(groups: Sequence[Group]) -> list[int]:
+    """Per-block proportional slot shares summing to sum(g.span for g in groups)."""
+    out: list[int] = []
+    for grp in groups:
+        for k in range(grp.n_blocks):
+            a = (k * grp.span) // grp.n_blocks
+            b = ((k + 1) * grp.span) // grp.n_blocks
+            out.append(b - a)
+    return out
+
+
+class InterleavedFec:
+    """High-level TX/RX wrapper pairing InterleaveConfig with C3/C5 contract slots."""
+
+    def __init__(self, cfg: InterleaveConfig | None = None):
+        self.cfg = cfg or InterleaveConfig()
+
+    def plan(self, weights: np.ndarray, n_blocks: int) -> list[Group]:
+        return plan(weights, n_blocks, self.cfg)
+
+    def encode_both(
+        self,
+        packets: Sequence[bytes],
+        voiced_mask: Sequence[bool],
+        weights: np.ndarray,
+        groups: Sequence[Group] | None = None,
+    ) -> tuple[list[HissSlotTx], list[WmSlotTx], list[Group]]:
+        """Encode as many packets as fit into interleaved groups over both hiss and Mode H."""
+        n_slots = len(voiced_mask)
+        gr = list(plan(weights, len(packets), self.cfg) if groups is None else groups)
+        n_sent = min(len(packets), sum(g.n_blocks for g in gr))
+        if n_sent == 0:
+            return [], [WmSlotTx(j, bool(v), 0) for j, v in enumerate(voiced_mask)], []
+        grid = encode(packets[:n_sent], gr, n_slots, self.cfg)
+        used_end = max(g.start_slot + g.span for g in gr)
+        hiss = [
+            HissSlotTx(j, tuple(b))
+            for j, b in enumerate(grid[:used_end, :HISS_COLS].tolist())
+        ]
+        mb = grid[:, HISS_COLS:].tolist()
+        modeh = [
+            WmSlotTx(j, True, WM_MAX_BITS, tuple(mb[j])) if v and j < used_end else WmSlotTx(j, bool(v), 0)
+            for j, v in enumerate(voiced_mask)
+        ]
+        return hiss, modeh, gr
+
+    def decode_hiss(
+        self,
+        slots: Sequence[HissSlotRx],
+        voiced: Sequence[WmSlotRx] = (),
+        pattern_row: int | None = None,
+    ) -> list[DecodedBlock]:
+        """Decode interleaved blocks from C5's HissSlotRx and/or WmSlotRx lists."""
+        cfg = self.cfg
+        voiced = [s for s in voiced if s.n_bits in (0, WM_MAX_BITS)]
+        numbers = [s.slot_idx for s in slots] + [s.slot_idx for s in voiced]
+        if not numbers:
+            return []
+        base = min(numbers)
+        n = max(numbers) - base + 1
+        llr = np.zeros((n, COLS), np.float32)
+        if slots:
+            idx = [s.slot_idx - base for s in slots]
+            llr[idx, :HISS_COLS] = np.array([s.llr for s in slots], np.float32) / HISS_LLR_PER_NAT
+        v_active = [s for s in voiced if s.n_bits == WM_MAX_BITS]
+        if v_active:
+            idx = [s.slot_idx - base for s in v_active]
+            v_raw = np.array([s.llr for s in v_active], np.float32) * (cfg.voiced_trust / WM_LLR_PER_NAT)
+            if cfg.voiced_cap > 0.0:
+                v_raw = cfg.voiced_cap * np.tanh(v_raw / cfg.voiced_cap)
+            llr[idx, HISS_COLS:] = v_raw
+
+        adj_row = None if pattern_row is None else (int(pattern_row) + base)
+        found = decode(llr, adj_row, cfg)
+        out: list[DecodedBlock] = []
+        for idx_out, f in enumerate(found):
+            span = f.end_slot - f.start_slot
+            sub_a = base + f.start_slot + (f.order_in_group * span) // f.n_blocks
+            sub_b = base + f.start_slot + ((f.order_in_group + 1) * span) // f.n_blocks - 1
+            q8 = int(round(255 * min(max(f.quality, 0.0), 1.0)))
+            out.append(DecodedBlock(idx_out, sub_a, sub_b, f.payload, True, q8))
+        return out
+
+    def decode_slots(self, slots: Sequence[WmSlotRx]) -> list[DecodedBlock]:
+        """Decode from Mode H slots alone (pattern_row unknown)."""
+        return self.decode_hiss((), slots, pattern_row=None)
