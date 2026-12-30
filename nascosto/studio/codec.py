@@ -20,6 +20,7 @@ from typing import Any, Callable, Sequence
 import numpy as np
 
 from . import SAMPLE_RATE_HZ
+from .recognizer import use_packages
 
 SLOT = 512
 Progress = Callable[[str], None] | None
@@ -122,8 +123,9 @@ class PipelineCodec:
     def frontend(self, progress: Progress = None):
         if self._frontend is None:
             if not self.c1_model_dir:
-                raise CodecError("C1's recognizer needs its model folder (c1_phoneme/README.md)")
+                raise CodecError("C1's recognizer isn't here yet: press 'Get the recognizer'")
             from nascosto.c1_phoneme import SpeechFrontend, open_recognizer
+            use_packages()
             _say(progress, "loading C1's recognizer")
             self._frontend = SpeechFrontend(open_recognizer(self.c1_model_dir))
         return self._frontend
@@ -213,8 +215,9 @@ class StandInCodec:
     def _c1_packets(self, pcm: np.ndarray, progress: Progress) -> tuple[list[bytes], list]:
         from nascosto.c1_phoneme import open_recognizer, recognize
         if not self.c1_model_dir:
-            raise CodecError("C1's recognizer needs its model folder (c1_phoneme/README.md)")
+            raise CodecError("C1's recognizer isn't here yet: press 'Get the recognizer'")
         if self._recognizer is None:
+            use_packages()
             _say(progress, "loading C1's recognizer")
             self._recognizer = open_recognizer(self.c1_model_dir)
         _say(progress, "C1: hearing phonemes")
