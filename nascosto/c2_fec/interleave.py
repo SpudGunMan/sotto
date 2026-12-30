@@ -13,6 +13,10 @@ Each decoded block k in 0..G-1 of a group [a, a + span) is reported with its pro
 contiguous sub-interval [a + (k * span) // G, a + ((k + 1) * span) // G - 1], so adjacent
 blocks meet cleanly, any lost block inside a group leaves a gap for runs_from_blocks(), and
 timed_events() receives an accurate per-packet slot position.
+
+The CRC also says which group is the message's first and which its last, at no cost in bits: a mark is XORed into it,
+as the padding count is. So the receiver knows when it has the whole message (whole()). A sender that had to hold
+packets back leaves out the last mark, and its message never counts as whole.
 SPDX-License-Identifier: MIT
 """
 from __future__ import annotations
@@ -20,7 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 import math
-from typing import Sequence
+from typing import Sequence, Union
 
 import numpy as np
 
@@ -42,6 +46,8 @@ HISS_COLS = HISS_SLOT_BITS
 WM_LLR_PER_NAT = 16
 STEP = 32
 _SEED_TAG = 0x49000000
+FIRST = 32                  # marks in the CRC, above the padding count of 0 to 31
+LAST = 64
 
 
 @dataclass(frozen=True)
@@ -115,6 +121,7 @@ class Found:
     payload: bytes
     margin: float
     quality: float
+    marks: int = 0              # FIRST, LAST, both or neither
 
 
 @lru_cache(maxsize=None)
@@ -155,26 +162,28 @@ def _info(soft: np.ndarray) -> np.ndarray:
     return np.sum(1.0 - (np.log1p(e) + a * e / (1.0 + e)) / math.log(2.0), axis=-1)
 
 
-def _frame_block(data: bytes, cfg: InterleaveConfig) -> np.ndarray:
-    """Pad a short block to block_bytes and XOR padding count into the CRC."""
+def _frame_block(data: bytes, cfg: InterleaveConfig, marks: int = 0) -> np.ndarray:
+    """Pad a short block to block_bytes and XOR padding count and marks into the CRC."""
     pad = cfg.block_bytes - len(data)
     if pad < 0:
         raise ValueError(f"packet length {len(data)} exceeds block_bytes {cfg.block_bytes}")
     bits = np.unpackbits(np.frombuffer(data + bytes(pad), np.uint8))
-    c = int(framing.crc(bits, cfg.crc_bits)[0]) ^ pad
+    c = int(framing.crc(bits, cfg.crc_bits)[0]) ^ pad ^ marks
     crc_bits = [(c >> i) & 1 for i in range(cfg.crc_bits - 1, -1, -1)]
     return np.concatenate([bits, crc_bits]).astype(np.uint8)
 
 
 def _unframe_blocks(info: np.ndarray, cfg: InterleaveConfig):
-    """(n, info_bits) -> (crc_ok mask, pad counts, packed byte rows)."""
+    """(n, info_bits) -> (crc_ok mask, pad counts, marks, packed byte rows)."""
     nb = 8 * cfg.block_bytes
     got = info[:, nb:].astype(np.int64) @ (1 << np.arange(cfg.crc_bits - 1, -1, -1))
-    pad = framing.crc(info[:, :nb], cfg.crc_bits) ^ got
+    extra = framing.crc(info[:, :nb], cfg.crc_bits) ^ got
+    marks = extra & (FIRST | LAST)
+    pad = extra ^ marks
     data = np.packbits(info[:, :nb], axis=1)
     ok = pad < cfg.block_bytes
     ok &= ((np.arange(cfg.block_bytes) < cfg.block_bytes - pad[:, None]) | (data == 0)).all(1)
-    return ok, pad, data
+    return ok, pad, marks, data
 
 
 def plan(weights: np.ndarray, n_blocks: int, cfg: InterleaveConfig = InterleaveConfig()) -> list[Group]:
@@ -249,15 +258,17 @@ def plan(weights: np.ndarray, n_blocks: int, cfg: InterleaveConfig = InterleaveC
 
 
 def encode(packets: Sequence[bytes], groups: Sequence[Group], n_slots: int,
-           cfg: InterleaveConfig = InterleaveConfig()) -> np.ndarray:
-    """Encode packets into a [n_slots, 168] bit matrix; slots outside every group are 0."""
+           cfg: InterleaveConfig = InterleaveConfig(), whole: bool = True) -> np.ndarray:
+    """Encode packets into a [n_slots, 168] bit matrix; slots outside every group are 0. whole: these are all the
+    packets the message has."""
     need = sum(g.n_blocks for g in groups)
     if len(packets) != need:
         raise ValueError(f"expected {need} packets for groups, got {len(packets)}")
     out = np.zeros((n_slots, COLS), np.uint8)
     at = 0
-    for grp in groups:
-        info = np.stack([_frame_block(p, cfg) for p in packets[at:at + grp.n_blocks]])
+    for i, grp in enumerate(groups):
+        marks = (FIRST if i == 0 else 0) | (LAST if whole and i == len(groups) - 1 else 0)
+        info = np.stack([_frame_block(p, cfg, marks) for p in packets[at:at + grp.n_blocks]])
         at += grp.n_blocks
         coded = polar.encode(info, cfg.coded_bits, None)
         block, index = _layout(grp.span, grp.n_blocks, cfg.coded_bits)
@@ -266,12 +277,15 @@ def encode(packets: Sequence[bytes], groups: Sequence[Group], n_slots: int,
     return out
 
 
-def _try(soft: np.ndarray, cfg: InterleaveConfig) -> list[tuple[bytes, float, float] | None]:
-    """Polar-decode each row of soft [batch, N] -> (payload, surprise_margin, quality) or None."""
-    out: list[tuple[bytes, float, float] | None] = []
+Tried = Union[tuple[bytes, float, float, int], None]      # payload, surprise margin, quality, marks
+
+
+def _try(soft: np.ndarray, cfg: InterleaveConfig) -> list[Tried]:
+    """Polar-decode each row of soft [batch, N] -> Tried."""
+    out: list[Tried] = []
     guesses = polar.decode(soft, cfg.info_bits, cfg.list_size, cfg.kernel, 0.8, None)
     for s, guess in zip(soft, guesses):
-        ok, pad, data = _unframe_blocks(guess, cfg)
+        ok, pad, marks, data = _unframe_blocks(guess, cfg)
         if not ok.any():
             out.append(None)
             continue
@@ -283,7 +297,7 @@ def _try(soft: np.ndarray, cfg: InterleaveConfig) -> list[tuple[bytes, float, fl
         p_len = cfg.block_bytes - int(pad[idx[i]])
         c_row = coded[i]
         qual = float((s * (2.0 * c_row - 1.0)).sum() / (np.abs(s).sum() + 1e-12))
-        out.append((bytes(data[idx[i], :p_len]), float(margin[i]), qual))
+        out.append((bytes(data[idx[i], :p_len]), float(margin[i]), qual, int(marks[idx[i]])))
     return out
 
 
@@ -326,9 +340,9 @@ def decode(llr: np.ndarray, pattern_row: int | None,
     left = max(cfg.max_trials_per_12s, round(cfg.max_trials_per_12s * n / 375))
     covered = np.zeros(n, bool)
     found: list[Found] = []
-    later: list[tuple[int, int, int, dict[int, tuple[bytes, float, float] | None]]] = []
+    later: list[tuple[int, int, int, dict[int, Tried]]] = []
 
-    def sure(tried: dict[int, tuple[bytes, float, float] | None]) -> bool:
+    def sure(tried: dict[int, Tried]) -> bool:
         m = [r[1] for r in tried.values() if r is not None]
         if any(x >= first_thr for x in m):
             return True
@@ -337,7 +351,7 @@ def decode(llr: np.ndarray, pattern_row: int | None,
         return blind and sum(x >= cfg.first_threshold for x in m) > 1
 
     def _accept_group(a: int, s: int, g: int, soft: np.ndarray,
-                      tried: dict[int, tuple[bytes, float, float] | None]) -> None:
+                      tried: dict[int, Tried]) -> None:
         nonlocal left
         rest = [j for j in range(g) if j not in tried]
         if rest:
@@ -347,9 +361,9 @@ def decode(llr: np.ndarray, pattern_row: int | None,
         for j in range(g):
             res = tried.get(j)
             if res is not None and res[1] >= cfg.group_threshold:
-                found.append(Found(a, a + s, g, j, res[0], res[1], res[2]))
+                found.append(Found(a, a + s, g, j, *res))
 
-    def probe(a: int, s: int, g: int, tried: dict[int, tuple[bytes, float, float] | None], count: int) -> None:
+    def probe(a: int, s: int, g: int, tried: dict[int, Tried], count: int) -> None:
         nonlocal left
         if covered[a:a + s].any() or left <= 0:
             return
@@ -380,7 +394,7 @@ def decode(llr: np.ndarray, pattern_row: int | None,
         else:
             low_queue.append((a, s, g))
 
-    def _run_batched_single(items: list[tuple[int, int, int, dict[int, tuple[bytes, float, float] | None]]]) -> None:
+    def _run_batched_single(items: list[tuple[int, int, int, dict[int, Tried]]]) -> None:
         nonlocal left
         idx = 0
         while idx < len(items) and left > 0:
@@ -418,6 +432,24 @@ def decode(llr: np.ndarray, pattern_row: int | None,
     return sorted(found, key=lambda f: (f.start_slot, f.order_in_group))
 
 
+def whole(found: Sequence[Found]) -> bool:
+    """True when found, as decode() gives it, is one whole message: every packet of every group from the one marked
+    first to the one marked last, with no slot missing between groups."""
+    groups: dict[tuple[int, int, int], list[Found]] = {}
+    for f in found:
+        groups.setdefault((f.start_slot, f.end_slot, f.n_blocks), []).append(f)
+    if not groups:
+        return False
+    keys = list(groups)
+    if any(a[1] != b[0] for a, b in zip(keys, keys[1:])):
+        return False
+    for i, (k, fs) in enumerate(groups.items()):
+        want = (FIRST if i == 0 else 0) | (LAST if i == len(keys) - 1 else 0)
+        if [f.order_in_group for f in fs] != list(range(k[2])) or any(f.marks != want for f in fs):
+            return False
+    return True
+
+
 def group_spans(groups: Sequence[Group]) -> list[int]:
     """Per-block proportional slot shares summing to sum(g.span for g in groups)."""
     out: list[int] = []
@@ -434,6 +466,7 @@ class InterleavedFec:
 
     def __init__(self, cfg: InterleaveConfig | None = None):
         self.cfg = cfg or InterleaveConfig()
+        self.last_whole = False         # what decode_hiss found last was one whole message
 
     def plan(self, weights: np.ndarray, n_blocks: int) -> list[Group]:
         return plan(weights, n_blocks, self.cfg)
@@ -451,7 +484,7 @@ class InterleavedFec:
         n_sent = min(len(packets), sum(g.n_blocks for g in gr))
         if n_sent == 0:
             return [], [WmSlotTx(j, bool(v), 0) for j, v in enumerate(voiced_mask)], []
-        grid = encode(packets[:n_sent], gr, n_slots, self.cfg)
+        grid = encode(packets[:n_sent], gr, n_slots, self.cfg, whole=n_sent == len(packets))
         used_end = max(g.start_slot + g.span for g in gr)
         hiss = [
             HissSlotTx(j, tuple(b))
@@ -472,6 +505,7 @@ class InterleavedFec:
     ) -> list[DecodedBlock]:
         """Decode interleaved blocks from C5's HissSlotRx and/or WmSlotRx lists."""
         cfg = self.cfg
+        self.last_whole = False
         voiced = [s for s in voiced if s.n_bits in (0, WM_MAX_BITS)]
         numbers = [s.slot_idx for s in slots] + [s.slot_idx for s in voiced]
         if not numbers:
@@ -492,6 +526,7 @@ class InterleavedFec:
 
         adj_row = None if pattern_row is None else (int(pattern_row) + base)
         found = decode(llr, adj_row, cfg)
+        self.last_whole = whole(found)
         out: list[DecodedBlock] = []
         for idx_out, f in enumerate(found):
             span = f.end_slot - f.start_slot

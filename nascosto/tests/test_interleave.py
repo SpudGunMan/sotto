@@ -173,3 +173,26 @@ def test_no_false_alarms_on_noise_and_unmarked_speech():
         llr[:, 120:] = cfg.voiced_cap * np.tanh((rng.normal(-0.3, 0.9, (256, 48)) * burst) / cfg.voiced_cap)
         found = I.decode(llr, pattern_row=0, cfg=cfg)
         assert found == [], f"false alarm on bursty unmarked speech trial {trial}: {found}"
+
+
+def _found(rng, lost=(), whole=True):
+    """Three groups of packets through the coder, and what is found with some groups wiped out."""
+    cfg = InterleaveConfig(min_block_info=0.0)
+    groups = [Group(0, 64, 2), Group(64, 64, 2), Group(128, 64, 1)]
+    packets = [rng.bytes(16) for _ in range(5)]
+    llr = 3.0 * (2.0 * I.encode(packets, groups, 192, cfg, whole=whole) - 1).astype(np.float32)
+    for k in lost:
+        llr[64 * k:64 * (k + 1)] = 0
+    return packets, I.decode(llr, pattern_row=0, cfg=cfg)
+
+
+def test_a_whole_message_is_known_from_its_first_and_last_packet():
+    rng = np.random.default_rng(7)
+    packets, found = _found(rng)
+    assert [f.payload for f in found] == packets and I.whole(found)
+    for k in range(3):
+        _, found = _found(rng, lost=(k,))
+        assert found and not I.whole(found), f"group {k} is missing"
+    _, found = _found(rng, whole=False)         # the sender held packets back
+    assert len(found) == 5 and not I.whole(found)
+    assert not I.whole([])

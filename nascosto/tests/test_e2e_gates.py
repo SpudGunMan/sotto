@@ -16,6 +16,7 @@ from nascosto.c1_phoneme import reference_events
 from nascosto.c1_phoneme import symbols as S
 from nascosto.c2_fec import plan_spans
 from nascosto.c4_channel import HfSsbChannel
+from nascosto.c5_wm_rx import WmReceiver
 from nascosto.c7_eval import runner as C7
 from nascosto.contracts import N_RK_BANDS, AnalogCue, ChannelConfig, DecodedBlock
 from nascosto.pipeline import (
@@ -28,7 +29,7 @@ from nascosto.pipeline import (
     timed_events,
     transmit,
 )
-from nascosto.pipeline.link import fit_budget
+from nascosto.pipeline.link import Heard, fit_budget
 
 pytest.importorskip("pystoi")
 CLIP = "libri_3536_f"
@@ -90,7 +91,7 @@ def test_a_lost_block_splits_the_run():
 
 def test_words_do_not_spread_over_a_gap():
     """Losing a packet leaves a hole for C6 to fill with the analog voice, and moves nobody else's words."""
-    codec = PipelineConfig().codec()
+    codec = PipelineConfig(one_stream=False, whole_only=False).codec()
     ev = reference_events()[CLIP]
     packets, n10 = codec.packets(ev), 1200
     assert len(packets) >= 4
@@ -118,6 +119,35 @@ def test_more_packets_than_room_are_dropped_from_the_end(pcm):
     s = Transmitter().send(pcm, packets=packets)
     assert 0 < s.n_sent < 40 and s.n_sent == len(s.spans)
     assert sum(s.spans) <= len(pcm) // 512
+
+
+def _heard(pcm, sent, lost=()):
+    """The message as a receiver would have it, with some of its packets lost."""
+    at = np.cumsum([0] + sent.spans)
+    blocks = [DecodedBlock(k, int(a), int(b) - 1, p, True, 255) for k, (p, a, b) in enumerate(zip(sent.packets, at, at[1:]))
+              if k not in lost]
+    return Heard(np.asarray(pcm, np.float32), WmReceiver().demodulate(pcm.astype(np.float32))[1], blocks, [], [], True, 0.0, 0, not lost)
+
+
+def test_only_a_whole_message_is_spoken():
+    pcm, events = dict(C7.load_corpus())[CLIP], reference_events()[CLIP]
+    sent = Transmitter().send(pcm, events=events)
+    assert sent.n_sent == len(sent.packets) >= 3
+    got = Receiver().speak(_heard(pcm, sent))
+    codec = PipelineConfig().codec()
+    assert _phones(got.events) == _phones(codec.unpack(codec.pack(events)))
+    assert not np.array_equal(got.pcm, pcm.astype(np.float32))
+    for lost in ((0,), (1,), (len(sent.packets) - 1,)):
+        got = Receiver().speak(_heard(pcm, sent, lost))
+        assert got.events == [] and np.array_equal(got.pcm, pcm.astype(np.float32))
+
+
+def test_one_stream_takes_fewer_packets():
+    events = reference_events()[CLIP]
+    alone = PipelineConfig(one_stream=False, anchor_interval_ms=650).packets(events)
+    assert len(PipelineConfig().packets(events)) < len(alone)
+    with pytest.raises(ValueError):
+        PipelineConfig(whole_only=False)
 
 
 def test_mode_h_alone_sends_no_hiss(pcm, events):
@@ -153,6 +183,7 @@ def test_transmit_and_receive_with_a_late_start(pcm, events):
     rx = receive(z)
     assert b"".join(b.payload for b in rx.blocks) == tx.payload
     assert abs(rx.info["starts_at_s"] - 0.7) < 0.02 and rx.info["gaps"] == 0
+    assert rx.info["whole"]
     first = min(e.start_ms for e in rx.events if e.ph_id in S.PHONES)
     said = min(e.start_ms for e in events if e.ph_id in S.PHONES)
     assert abs(first - 700 - said) < 150

@@ -152,7 +152,7 @@ class PipelineCodec:
                     encode_s=round(time.monotonic() - t0, 2))
         payload = bytes(_get(r, "payload", b"") or b"")
         if self.words_codec is not None and payload:
-            n = self.words_codec.packet_bytes
+            n = self.words_codec.packet_bytes or len(payload)       # no packet size: the message is one stream
             info["words_sent"] = packet_words(self.words_codec, [payload[k:k + n] for k in range(0, len(payload), n)])
         if info.get("blocks_dropped"):
             info["warning"] = f"{info['blocks_dropped']} packets didn't fit the hidden channel"
@@ -173,7 +173,10 @@ class PipelineCodec:
         words = ""
         if self.words_codec is not None:
             good = sorted((b for b in blocks if getattr(b, "crc_ok", True)), key=lambda b: b.start_slot)
-            words = packet_words(self.words_codec, [bytes(b.payload) for b in good])
+            parts = [bytes(b.payload) for b in good]
+            if not self.words_codec.packet_bytes:                   # pieces of one stream: readable only together
+                parts = [b"".join(parts) if parts and info.get("whole") else None]
+            words = packet_words(self.words_codec, parts)
         return DecodeResult(None if boosted is None else np.asarray(boosted, np.float32), blocks, events,
                             words, phoneme_string(events), info)
 

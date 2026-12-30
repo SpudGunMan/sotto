@@ -66,6 +66,7 @@ def receive(audio: np.ndarray, sr: int = SAMPLE_RATE_HZ, *, cfg: PipelineConfig 
         "df_hz": h.df_hz,
         "snr_db": float(np.median(HybridSynth().long_term_snr(h.cues, A.n_frames(len(pcm))))),
         "blocks_ok": len(ok),
+        "whole": h.whole,                                   # if not, boosted is the audio as it came
         "gaps": max(0, len(runs_from_blocks(ok)) - 1),      # places where blocks are missing between good ones
         "starts_at_s": h.shift_ms / 1000,
     })

@@ -14,6 +14,7 @@ one. The word errors that a step adds are that part's:
     ctc_ideal     C1's real recognizer instead of the reference
     oracle_link   the reference, through C2, C3, C4 and C5                             M2
     ctc_link      the real recognizer through the real link: nothing told              M4
+    words_ideal, words_link    the same with C1's word recognizer (--words DIR)
 
 raw and the rest get the same noise in 2.4 kHz, set from each signal's own mean power, so at equal power on the air.
 Points are appended to OUT/points.jsonl as they finish, and a run that was stopped goes on from there.
@@ -71,6 +72,8 @@ VARIANTS = (
     "ctc_ideal",
     "oracle_link",
     "ctc_link",
+    "words_ideal",
+    "words_link",
 )
 MODEH_NATS = 16         # C5's Mode H soft values, per nat
 
@@ -80,9 +83,9 @@ MODEH_NATS = 16         # C5's Mode H soft values, per nat
 _W: dict = {}
 
 
-def _start(asr: str, zipa: str | None) -> None:
-    _W.update(asr=get_asr(asr), zipa=zipa, corpus=dict(C7.load_corpus()), texts=C7.load_texts(),
-              refs=reference_events())
+def _start(asr: str, zipa: str | None, words: str | None = None) -> None:
+    _W.update(asr=get_asr(asr), zipa=zipa, words=words, corpus=dict(C7.load_corpus()), texts=C7.load_texts(),
+              refs=reference_events(), ears={})
     _W["eval"] = SpeechQualityEvaluator(_W["asr"], wide_band_pesq=False)
 
 
@@ -90,10 +93,11 @@ def _start(asr: str, zipa: str | None) -> None:
 def _events(clip: str, source: str):
     if source == "oracle":
         return _W["refs"][clip]
-    from nascosto.c1_phoneme import CtcPhones, SpeechFrontend
-    if "ctc" not in _W:
-        _W["ctc"] = SpeechFrontend(CtcPhones(_W["zipa"], threads=1))
-    return _W["ctc"].extract(_W["corpus"][clip])
+    from nascosto.c1_phoneme import CtcPhones, CtcWords, SpeechFrontend
+    if source not in _W["ears"]:
+        _W["ears"][source] = SpeechFrontend(CtcWords(_W["words"], threads=1) if source == "words" else
+                                            CtcPhones(_W["zipa"], threads=1))
+    return _W["ears"][source].extract(_W["corpus"][clip])
 
 
 @lru_cache(maxsize=4)
@@ -154,6 +158,7 @@ def link_stats(sent: Sent, heard) -> dict:
         "soft_hiss_bps": soft_bits(sent.hiss, heard.hiss, HISS_LLR_PER_NAT) / sent.seconds,
         "soft_modeh_bps": soft_bits(sent.modeh, heard.modeh, MODEH_NATS) / sent.seconds,
         "locked": heard.locked,
+        "whole": heard.whole,
         "df_err_hz": abs(heard.df_hz - CFO),
         "median_span": float(np.median(sent.spans)) if sent.spans else None,
     }
@@ -189,7 +194,7 @@ def _heard(clip, snr, fading, seed) -> list[dict]:
     cfg, ch, rx = _channel(clip, snr, fading, CFO, seed), HfSsbChannel(), Receiver()
     raw = np.asarray(ch.apply(_W["corpus"][clip], cfg), np.float32)
     rows = [_row("sweep", "raw", clip, cfg, _score(clip, cfg, raw, None), seed=seed)]
-    for source in SOURCES:
+    for source in SOURCES + (("words",) if _W["words"] else ()):
         sent = _sent(clip, source)
         z = np.asarray(ch.apply(sent.pcm, cfg), np.float32)
         h = rx.listen(z)
@@ -248,7 +253,7 @@ def jobs(clips, snrs=SNRS, fadings=FADINGS, seeds=(0,)) -> list[tuple]:
     return out
 
 
-def run(todo, path: str, asr: str, zipa: str | None, workers: int = 4) -> None:
+def run(todo, path: str, asr: str, zipa: str | None, workers: int = 4, words: str | None = None) -> None:
     done = {tuple(json.loads(line)["job"]) for line in open(path)} if os.path.isfile(path) else set()
     todo = [j for j in todo if j not in done]
     # One thread each, or the workers fight over the cores and take five times as long. numpy reads this when it
@@ -256,7 +261,7 @@ def run(todo, path: str, asr: str, zipa: str | None, workers: int = 4) -> None:
     for v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ.setdefault(v, "1")
     fresh = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(workers, fresh, initializer=_start, initargs=(asr, zipa)) as pool, open(path, "a") as f:
+    with ProcessPoolExecutor(workers, fresh, initializer=_start, initargs=(asr, zipa, words)) as pool, open(path, "a") as f:
         left = {pool.submit(_point, j): j for j in todo}
         for k, r in enumerate(as_completed(left), 1):
             f.write(json.dumps({"job": left[r], "rows": C7.clean_json(r.result())}) + "\n")
@@ -315,7 +320,7 @@ def summarize(rows: list[dict]) -> dict:
             for c, cur in rep["curves"].items():
                 sel = [[p["link"] for p in pts if p["condition"] == c and p["channel"]["snr_db"] == s] for s in cur["snr_db"]]
                 t = {"snr_db": cur["snr_db"]}
-                for f in ("asked_bps", "sent_bps", "good_bps", "soft_hiss_bps", "soft_modeh_bps", "df_err_hz", "locked"):
+                for f in ("asked_bps", "sent_bps", "good_bps", "soft_hiss_bps", "soft_modeh_bps", "df_err_hz", "locked", "whole"):
                     t[f] = [_mean(x[f] for x in g) for g in sel]
                 t["good_of_asked"] = [sum(x["good"] for x in g) / sum(x["packets"] for x in g) for g in sel]
                 t["wrong"] = [sum(x["wrong"] for x in g) for g in sel]
@@ -358,6 +363,7 @@ def main(argv=None) -> None:
     ap.add_argument("out")
     ap.add_argument("--asr", default=os.environ.get("NASCOSTO_ASR", ""))
     ap.add_argument("--zipa", default=os.environ.get("NASCOSTO_ZIPA"))
+    ap.add_argument("--words", default=os.environ.get("NASCOSTO_WORDS"), help="CtcWords' model, to try it as well")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--seeds", type=int, default=1)
     ap.add_argument("--report", action="store_true")
@@ -368,7 +374,7 @@ def main(argv=None) -> None:
         if not a.asr or not a.zipa:
             ap.error("--asr and --zipa are needed (or NASCOSTO_ASR and NASCOSTO_ZIPA)")
         clips = [c for c, _ in C7.load_corpus()]
-        run(jobs(clips, seeds=tuple(range(a.seeds))), path, a.asr, a.zipa, a.workers)
+        run(jobs(clips, seeds=tuple(range(a.seeds))), path, a.asr, a.zipa, a.workers, a.words)
     s = summarize(load_rows(path))
     with open(os.path.join(a.out, "summary.json"), "w") as f:
         f.write(json.dumps(s, indent=1, sort_keys=True) + "\n")
