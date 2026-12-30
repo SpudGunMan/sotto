@@ -147,5 +147,5 @@ NASCOSTO_SWEEP=OUT python -m pytest nascosto/tests/test_e2e_gates.py -k mileston
 ```
 
 `pip install sherpa-onnx`. Parakeet is in sherpa-onnx's GitHub releases, tag `asr-models`:
-`sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8`. For `--c1`, `c1_phoneme/tools/export_words_model.py` converts the word model. `espeak-ng` should be installed: C6's voices learned its spelling.
+`sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8`. For `--c1`, get the word model from [sotto's release](https://github.com/baitisj/sotto/releases/tag/nascosto-words-1); `c1_phoneme/tools/export_words_model.py` made it. `espeak-ng` should be installed: C6's voices learned its spelling.
 `measured.json` is the sweep's summary. `linkbench.py` scores the link alone in a minute; [TUNING.md](TUNING.md) is the brief for improving it.

@@ -114,7 +114,7 @@ They run as they would live, 100 ms at a time, behind the `Recognizer` protocol.
 | Model | Source | Size | Licence |
 |---|---|---|---|
 | ZIPA small CTC (64 M weights) | sherpa-onnx release `asr-models`, `sherpa-onnx-zipa-small-crctc-multi-lang-int8-2026-02-12.tar.bz2` | 71 MB | CC BY 4.0 |
-| FastConformer hybrid large streaming multi (114 M) | [NVIDIA on Hugging Face](https://huggingface.co/nvidia/stt_en_fastconformer_hybrid_large_streaming_multi), converted with [tools/export_words_model.py](tools/export_words_model.py) | 132 MB | CC BY 4.0 |
+| FastConformer hybrid large streaming multi (114 M) | [NVIDIA on Hugging Face](https://huggingface.co/nvidia/stt_en_fastconformer_hybrid_large_streaming_multi), converted with [tools/export_words_model.py](tools/export_words_model.py); ready to use in [sotto's release](https://github.com/baitisj/sotto/releases/tag/nascosto-words-1) | 132 MB | CC BY 4.0 |
 | FastConformer hybrid large streaming 80 ms (114 M) | same release, `sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms-int8.tar.bz2` | 132 MB | NVIDIA's NGC terms of use, says its [NGC page](https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/stt_en_fastconformer_hybrid_large_streaming_80ms); so the one above is used |
 | KWS zipformer zh-en (3 M) | release `kws-models`, `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2` | 13 MB | Apache-2.0 according to a redistributor; the archive holds no licence file |
 
