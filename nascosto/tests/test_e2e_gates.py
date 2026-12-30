@@ -121,25 +121,28 @@ def test_more_packets_than_room_are_dropped_from_the_end(pcm):
     assert sum(s.spans) <= len(pcm) // 512
 
 
-def _heard(pcm, sent, lost=()):
+def _heard(pcm, cues, sent, lost=()):
     """The message as a receiver would have it, with some of its packets lost."""
     at = np.cumsum([0] + sent.spans)
     blocks = [DecodedBlock(k, int(a), int(b) - 1, p, True, 255) for k, (p, a, b) in enumerate(zip(sent.packets, at, at[1:]))
               if k not in lost]
-    return Heard(np.asarray(pcm, np.float32), WmReceiver().demodulate(pcm.astype(np.float32))[1], blocks, [], [], True, 0.0, 0, not lost)
+    return Heard(pcm, cues, blocks, [], [], True, 0.0, 0, not lost)
 
 
 def test_only_a_whole_message_is_spoken():
     pcm, events = dict(C7.load_corpus())[CLIP], reference_events()[CLIP]
     sent = Transmitter().send(pcm, events=events)
     assert sent.n_sent == len(sent.packets) >= 3
-    got = Receiver().speak(_heard(pcm, sent))
+    # noisy enough that C6 wants the synthetic voice
+    pcm = np.asarray(HfSsbChannel().apply(pcm, ChannelConfig(snr_db=0.0, seed=5)), np.float32)
+    cues = WmReceiver().demodulate(pcm)[1]
+    got = Receiver().speak(_heard(pcm, cues, sent))
     codec = PipelineConfig().codec()
     assert _phones(got.events) == _phones(codec.unpack(codec.pack(events)))
-    assert not np.array_equal(got.pcm, pcm.astype(np.float32))
+    assert not np.array_equal(got.pcm, pcm)
     for lost in ((0,), (1,), (len(sent.packets) - 1,)):
-        got = Receiver().speak(_heard(pcm, sent, lost))
-        assert got.events == [] and np.array_equal(got.pcm, pcm.astype(np.float32))
+        got = Receiver().speak(_heard(pcm, cues, sent, lost))
+        assert got.events == [] and np.array_equal(got.pcm, pcm)
 
 
 def test_one_stream_takes_fewer_packets():
