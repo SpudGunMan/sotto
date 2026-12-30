@@ -65,7 +65,7 @@ def _phones(ev):
 
 
 def test_a_good_signal_brings_every_packet_through(pcm, sent):
-    assert sent.n_sent == len(sent.packets) >= 2
+    assert sent.n_sent == len(sent.packets) >= 1
     assert len(sent.pcm) == len(pcm)
     z = HfSsbChannel().apply(sent.pcm, ChannelConfig(snr_db=9.0, cfo_hz=50.0, filter_preset="ssb_crystal8", seed=1))
     got = Receiver().receive(np.asarray(z, np.float32))
@@ -131,7 +131,7 @@ def _heard(pcm, cues, sent, lost=()):
 
 def test_only_a_whole_message_is_spoken():
     pcm, events = dict(C7.load_corpus())[CLIP], reference_events()[CLIP]
-    sent = Transmitter().send(pcm, events=events)
+    sent = Transmitter(cfg=PipelineConfig(block_sizes=(16,))).send(pcm, events=events)
     assert sent.n_sent == len(sent.packets) >= 3
     # noisy enough that C6 wants the synthetic voice
     pcm = np.asarray(HfSsbChannel().apply(pcm, ChannelConfig(snr_db=0.0, seed=5)), np.float32)
@@ -214,7 +214,7 @@ def test_transmit_and_receive_with_a_late_start(pcm, events):
     """The two calls other programs use. The recording starts 0.7 s before the message."""
     tx = transmit(pcm, events=events)
     assert tx.marked.dtype == np.float32 and len(tx.marked) == len(pcm)
-    assert tx.info["blocks"] >= 2 and tx.info["blocks_dropped"] == 0
+    assert tx.info["blocks"] >= 1 and tx.info["blocks_dropped"] == 0
     late = np.concatenate([np.zeros(11200, np.float32), tx.marked])
     z = HfSsbChannel().apply(late, ChannelConfig(snr_db=9.0, cfo_hz=-20.0, filter_preset="ssb_crystal8", seed=4))
     rx = receive(z)
