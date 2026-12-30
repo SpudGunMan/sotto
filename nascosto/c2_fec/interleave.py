@@ -21,7 +21,7 @@ SPDX-License-Identifier: MIT
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import math
 from typing import Sequence, Union
@@ -63,6 +63,10 @@ class InterleaveConfig:
         2,
         3,
         4,
+        5,
+        6,
+        7,
+        8,
     )
     spans: tuple[int, ...] = (
         32,
@@ -73,6 +77,12 @@ class InterleaveConfig:
         192,
         224,
         256,
+        288,
+        320,
+        352,
+        384,
+        416,
+        448,
     )
     min_slots_per_block: int = 32
     min_block_info: float = 2.8         # in the units of slot_weights() passed to plan()
@@ -85,6 +95,7 @@ class InterleaveConfig:
     medium_coherence_z: float = 2.5
     strong_coherence_z: float = 4.0
     max_trials_per_12s: int = 120
+    again_list_size: int = 256          # for the few blocks a second reading tries, whose place is known
 
     def __post_init__(self):
         if self.crc_bits not in framing.CRC_POLY:
@@ -301,6 +312,14 @@ def _try(soft: np.ndarray, cfg: InterleaveConfig) -> list[Tried]:
     return out
 
 
+def _soft(llr: np.ndarray, a: int, s: int, g: int, n: int, power: int = 1) -> np.ndarray:
+    """The soft values of the g blocks of n bits that slots a to a + s would hold, one block after the other."""
+    block, index = _layout(s, g, n)
+    v = llr[a:a + s].ravel()
+    v = v * (1.0 - 2.0 * _whitening(s, g)) if power == 1 else v ** power
+    return np.bincount(block * n + index, v, g * n)
+
+
 def decode(llr: np.ndarray, pattern_row: int | None,
            cfg: InterleaveConfig = InterleaveConfig()) -> list[Found]:
     """Decode interleaved groups from [slots, 168] LLRs in nats (positive favours 1).
@@ -319,10 +338,7 @@ def decode(llr: np.ndarray, pattern_row: int | None,
     start_off = 0 if blind else (-int(pattern_row)) % STEP
 
     def soft_of(a: int, s: int, g: int, power: int = 1) -> np.ndarray:
-        block, index = _layout(s, g, N)
-        v = llr[a:a + s].ravel()
-        v = v * (1.0 - 2.0 * _whitening(s, g)) if power == 1 else v ** power
-        return np.bincount(block * N + index, v, g * N)
+        return _soft(llr, a, s, g, N, power)
 
     cands: list[tuple[float, int, int, int]] = []
     for s, g in _pairs(n, cfg):
@@ -467,6 +483,7 @@ class InterleavedFec:
     def __init__(self, cfg: InterleaveConfig | None = None):
         self.cfg = cfg or InterleaveConfig()
         self.last_whole = False         # what decode_hiss found last was one whole message
+        self.last_found: list[Found] = []
 
     def plan(self, weights: np.ndarray, n_blocks: int) -> list[Group]:
         return plan(weights, n_blocks, self.cfg)
@@ -504,12 +521,66 @@ class InterleavedFec:
         pattern_row: int | None = None,
     ) -> list[DecodedBlock]:
         """Decode interleaved blocks from C5's HissSlotRx and/or WmSlotRx lists."""
+        self.last_whole, self.last_found = False, []
+        grid = self._grid(slots, voiced)
+        if grid is None:
+            return []
+        llr, base = grid
+        return self._blocks(decode(llr, None if pattern_row is None else int(pattern_row) + base, self.cfg), base)
+
+    def sent_bits(self, n_slots: int) -> np.ndarray:
+        """[n_slots, 168]: the bits of the blocks decode_hiss() found last, as -1 and 1, and 0 where it found none."""
         cfg = self.cfg
-        self.last_whole = False
+        out = np.zeros((max([n_slots] + [f.end_slot for f in self.last_found]), COLS))
+        for f in self.last_found:
+            span = f.end_slot - f.start_slot
+            coded = polar.encode(_frame_block(f.payload, cfg, f.marks)[None], cfg.coded_bits, None)[0]
+            block, index = _layout(span, f.n_blocks, cfg.coded_bits)
+            sign = 2.0 * (coded[index] ^ _whitening(span, f.n_blocks)) - 1.0
+            out[f.start_slot:f.end_slot] += np.where(block == f.order_in_group, sign, 0.0).reshape(-1, COLS)
+        return out[:n_slots]
+
+    def decode_again(
+        self,
+        slots: Sequence[HissSlotRx],
+        voiced: Sequence[WmSlotRx] = (),
+        pattern_row: int | None = None,
+    ) -> list[DecodedBlock]:
+        """After decode_hiss(), with better soft values for the same slots: what it found stays, and only what is missing is
+        tried. The missing blocks of a group are in a known place with known marks, so a longer list is safe."""
+        cfg, kept = self.cfg, list(self.last_found)
+        grid = self._grid(slots, voiced)
+        if grid is None:
+            return []
+        llr, base = grid
+        longer = replace(cfg, list_size=max(cfg.list_size, cfg.again_list_size))
+        groups: dict[tuple[int, int, int], list[Found]] = {}
+        for f in kept:
+            groups.setdefault((f.start_slot, f.end_slot, f.n_blocks), []).append(f)
+        for (a, b, g), fs in groups.items():
+            rest = [j for j in range(g) if j not in {f.order_in_group for f in fs}]
+            if not rest:
+                continue
+            soft = _soft(llr, a, b - a, g, cfg.coded_bits).reshape(g, -1)
+            for j, res in zip(rest, _try(soft[rest], longer)):
+                if res is not None and res[1] >= cfg.group_threshold and res[3] == fs[0].marks:
+                    kept.append(Found(a, b, g, j, *res))
+        free = llr.copy()
+        for a, b, _ in groups:
+            free[a:b] = 0.0
+        if np.any(free):
+            for f in decode(free, None if pattern_row is None else int(pattern_row) + base, cfg):
+                if all(f.end_slot <= a or b <= f.start_slot for a, b, _ in groups):
+                    kept.append(f)
+        return self._blocks(sorted(kept, key=lambda f: (f.start_slot, f.order_in_group)), base)
+
+    def _grid(self, slots: Sequence[HissSlotRx], voiced: Sequence[WmSlotRx]) -> tuple[np.ndarray, int] | None:
+        """C5's slots as [slots, 168] LLRs in nats, and the number of the first."""
+        cfg = self.cfg
         voiced = [s for s in voiced if s.n_bits in (0, WM_MAX_BITS)]
         numbers = [s.slot_idx for s in slots] + [s.slot_idx for s in voiced]
         if not numbers:
-            return []
+            return None
         base = min(numbers)
         n = max(numbers) - base + 1
         llr = np.zeros((n, COLS), np.float32)
@@ -524,8 +595,10 @@ class InterleavedFec:
                 v_raw = cfg.voiced_cap * np.tanh(v_raw / cfg.voiced_cap)
             llr[idx, HISS_COLS:] = v_raw
 
-        adj_row = None if pattern_row is None else (int(pattern_row) + base)
-        found = decode(llr, adj_row, cfg)
+        return llr, base
+
+    def _blocks(self, found: list[Found], base: int) -> list[DecodedBlock]:
+        self.last_found = found
         self.last_whole = whole(found)
         out: list[DecodedBlock] = []
         for idx_out, f in enumerate(found):

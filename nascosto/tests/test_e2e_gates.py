@@ -145,6 +145,40 @@ def test_only_a_whole_message_is_spoken():
         assert got.events == [] and np.array_equal(got.pcm, pcm)
 
 
+def test_a_strong_signal_stays_plain_and_a_weak_one_is_spoken_to_the_end():
+    pcm, events = dict(C7.load_corpus())[CLIP], reference_events()[CLIP]
+    sent = Transmitter().send(pcm, events=events)
+    for snr, spoken in ((18.0, False), (0.0, True)):
+        z = np.asarray(HfSsbChannel().apply(pcm, ChannelConfig(snr_db=snr, seed=5)), np.float32)
+        got = Receiver().speak(_heard(z, WmReceiver().demodulate(z)[1], sent))
+        assert got.spoken is spoken and got.events
+        assert np.array_equal(got.pcm, z) is not spoken
+
+
+def test_what_is_decoded_helps_to_read_the_rest():
+    """Told a third of the bits, C5 reads the others better through a fading channel."""
+    pcm = dict(C7.load_corpus())[CLIP]
+    sent = Transmitter().send(pcm, events=reference_events()[CLIP])
+    bits = 2.0 * np.array([s.bits for s in sent.hiss]) - 1
+    z = HfSsbChannel().apply(sent.pcm, ChannelConfig(snr_db=6.0, filter_preset="ssb_crystal8", fading_profile="watterson_good",
+                                                     seed=3))
+    c5 = WmReceiver()
+    c5.demodulate_hiss(np.asarray(z, np.float32))
+    n = min(len(bits), len(c5.last_hiss["soft"]))
+    known = np.zeros(c5.last_hiss["soft"].shape)
+    known[:n, ::3] = bits[:n, ::3]
+
+    def bits_of_information():
+        """In the soft values of the bits it wasn't told."""
+        right = c5.last_hiss["soft"][:n] * bits[:n]
+        return float(np.sum((1 - np.log2(1 + np.exp(-right)))[known[:n] == 0]))
+
+    before = bits_of_information()
+    slots = c5.reread_hiss(known)
+    assert before > 200 and bits_of_information() > 1.1 * before
+    assert [s.slot_idx for s in slots] == list(range(len(known)))
+
+
 def test_one_stream_takes_fewer_packets():
     events = reference_events()[CLIP]
     alone = PipelineConfig(one_stream=False, anchor_interval_ms=650).packets(events)
