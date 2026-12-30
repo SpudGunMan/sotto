@@ -1,6 +1,6 @@
 """M1 to M4 through the whole pipeline, and which part loses how many words.
 
-    python -m nascosto.pipeline.sweep OUT --asr parakeet:DIR --zipa DIR     (45 minutes on 4 cores, 9 GB)
+    python -m nascosto.pipeline.sweep OUT --asr parakeet:DIR --zipa DIR     (40 minutes on 4 cores, 9 GB)
     python -m nascosto.pipeline.sweep OUT --report                          (score again from OUT/points.jsonl)
 
 Every point is heard once and turned into speech several times, each time with one more real part in place of a perfect
