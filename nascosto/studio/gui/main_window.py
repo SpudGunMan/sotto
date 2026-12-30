@@ -60,7 +60,7 @@ FADINGS = (
 )
 PHONEME_SOURCES = (
     ("text", "Typed words (what you said)"),
-    ("c1", "C1's recognizer (ZIPA model)"),
+    ("c1", "C1's recognizer"),
     ("pattern", "Test pattern (link check, stand-in only)"),
 )
 COLORS = {
@@ -397,7 +397,7 @@ class MainWindow(QMainWindow):
         self.text_edit.setMaximumHeight(90)
         self.text_edit.textChanged.connect(self._text_changed)
         self.model_dir = QLineEdit()
-        self.model_dir.setPlaceholderText("folder of sherpa-onnx-zipa-small-crctc-…")
+        self.model_dir.setPlaceholderText("folder of C1's model")
         self.model_dir.editingFinished.connect(self._codec_changed)
         browse = QPushButton("Browse…")
         browse.clicked.connect(self._browse_model)
@@ -623,7 +623,7 @@ class MainWindow(QMainWindow):
         self._save()
 
     def _browse_model(self):
-        d = QFileDialog.getExistingDirectory(self, "ZIPA model folder", self.model_dir.text())
+        d = QFileDialog.getExistingDirectory(self, "C1's model folder", self.model_dir.text())
         if d:
             self.model_dir.setText(d)
             self._codec_changed()

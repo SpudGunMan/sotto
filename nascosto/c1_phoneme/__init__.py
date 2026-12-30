@@ -4,7 +4,7 @@ SPDX-License-Identifier: MIT"""
 from .codec import CorruptPayload, TokenCodec
 from .frontend import OracleFrontend, SpeechFrontend
 from .oracle import OracleAligner, reference_events
-from .recognizer import CtcPhones, CtcWords, Recognizer, TinyPhones, recognize
+from .recognizer import CtcPhones, CtcWords, Recognizer, TinyPhones, open_recognizer, recognize
 from .word_codec import ANCHOR_CONF_Q8, UNTIMED_CONF_Q8, TimedWord, WordCodec
 
 __all__ = ["ANCHOR_CONF_Q8", "CorruptPayload", "CtcPhones", "CtcWords", "OracleAligner", "OracleFrontend",

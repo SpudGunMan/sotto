@@ -50,7 +50,7 @@ class CodecSettings:
     kind: str = "auto"                   # "auto" (pipeline if present, else stand-in), "pipeline", "standin", "passthrough"
     phonemes: str = "text"               # stand-in: "text" (typed words), "c1" (C1's recognizer), "pattern" (test bytes)
     text: str = ""                       # what was said, for phonemes="text"
-    c1_model_dir: str = ""               # ZIPA small CTC folder for phonemes="c1"
+    c1_model_dir: str = ""               # folder of C1's model for phonemes="c1"
     synth: bool = True                   # run C6 on receive (slowest step)
 
 

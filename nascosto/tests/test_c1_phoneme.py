@@ -273,3 +273,14 @@ def test_frontend_takes_any_recognizer(synthetic_vowel_pcm):
     assert ids(f.unpack(f.pack(ev))) == ids(ev)
     with pytest.raises(ValueError):
         f.extract(pcm, sr=8000)
+
+
+def test_open_recognizer_goes_by_what_the_model_writes(tmp_path, monkeypatch):
+    from nascosto.c1_phoneme import recognizer as R
+    monkeypatch.setattr(R, "CtcWords", lambda folder, threads: "words")
+    monkeypatch.setattr(R, "CtcPhones", lambda folder, threads: "phones")
+    f = tmp_path / "tokens.txt"
+    f.write_text("".join(f"▁w{i} {i}\n" for i in range(700)) + "<blk> 700\n", encoding="utf-8")
+    assert R.open_recognizer(str(tmp_path)) == "words"
+    f.write_text("<blk> 0\n▁ 1\nə 2\nt 3\n", encoding="utf-8")
+    assert R.open_recognizer(str(tmp_path)) == "phones"

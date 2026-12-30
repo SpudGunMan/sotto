@@ -40,7 +40,7 @@ def _mono16k(pcm, sr) -> np.ndarray:
 
 def transmit(pcm: np.ndarray, sr: int = SAMPLE_RATE_HZ, *, frontend=None, events: Sequence[PhonemeEvent] | None = None,
              cfg: PipelineConfig | None = None) -> Marked:
-    """Give a frontend (C1's SpeechFrontend(CtcPhones(folder)); keep it, loading takes a while) or ready events."""
+    """Give a frontend (C1's SpeechFrontend(open_recognizer(folder)); keep it, loading takes a while) or ready events."""
     cfg = cfg or PipelineConfig()
     s = Transmitter(frontend, cfg).send(_mono16k(pcm, sr), events=events)
     payload = b"".join(s.packets[:s.n_sent])

@@ -122,10 +122,10 @@ class PipelineCodec:
     def frontend(self, progress: Progress = None):
         if self._frontend is None:
             if not self.c1_model_dir:
-                raise CodecError("C1's recognizer needs the ZIPA model folder (c1_phoneme/README.md)")
-            from nascosto.c1_phoneme import CtcPhones, SpeechFrontend
+                raise CodecError("C1's recognizer needs its model folder (c1_phoneme/README.md)")
+            from nascosto.c1_phoneme import SpeechFrontend, open_recognizer
             _say(progress, "loading C1's recognizer")
-            self._frontend = SpeechFrontend(CtcPhones(self.c1_model_dir))
+            self._frontend = SpeechFrontend(open_recognizer(self.c1_model_dir))
         return self._frontend
 
     def encode(self, pcm: np.ndarray, progress: Progress = None, text: str | None = None, **_) -> EncodeResult:
@@ -211,12 +211,12 @@ class StandInCodec:
         return self.words_codec.packets_words(tws, end_ms=end_ms) if tws else []
 
     def _c1_packets(self, pcm: np.ndarray, progress: Progress) -> tuple[list[bytes], list]:
-        from nascosto.c1_phoneme import CtcPhones, recognize
+        from nascosto.c1_phoneme import open_recognizer, recognize
         if not self.c1_model_dir:
-            raise CodecError("C1's recognizer needs the ZIPA model folder (c1_phoneme/README.md)")
+            raise CodecError("C1's recognizer needs its model folder (c1_phoneme/README.md)")
         if self._recognizer is None:
             _say(progress, "loading C1's recognizer")
-            self._recognizer = CtcPhones(self.c1_model_dir)
+            self._recognizer = open_recognizer(self.c1_model_dir)
         _say(progress, "C1: hearing phonemes")
         self._recognizer.reset()
         events = recognize(self._recognizer, np.asarray(pcm, np.float32))
