@@ -6,7 +6,7 @@
     python -m nascosto.pipeline.linkbench --json OUT.json      every point, to compare two versions
 
 C1's real recognizer's phonemes come from ctc_events.json, so its model isn't needed. A packet counts when C2 hands
-over exactly the bytes that were sent. The score is the share of all packets C1 asked for, not of those that were sent.
+over exactly the bytes that were sent, and `whole` is the share of messages with nothing missing: only those are spoken. The score is the share of all packets C1 asked for, not of those that were sent.
 `wrong` counts
 blocks that passed C2's check with other bytes in them. sweep.py measures the word errors.
 SPDX-License-Identifier: MIT
@@ -66,6 +66,7 @@ def point(job) -> dict:
         "asked_bps": sent.payload_bps,
         "good_bps": 8 * size * good / sent.seconds,
         "locked": heard.locked,
+        "whole": heard.whole,
     }
 
 
@@ -78,13 +79,13 @@ def run(clips, snrs, fadings, seed: int, workers: int) -> list[dict]:
 
 
 def table(rows: list[dict]) -> str:
-    out = ["fading           dB  packets      share  bit/s of asked  wrong  locked"]
+    out = ["fading           dB  packets      share  bit/s of asked  wrong  locked  whole"]
     for key in dict.fromkeys((r["fading"], r["snr_db"]) for r in rows):
         g = [r for r in rows if (r["fading"], r["snr_db"]) == key]
         good, asked = sum(r["good"] for r in g), sum(r["asked"] for r in g)
         out.append(f"{key[0]:14s} {key[1]:4g}  {good:3d} of {asked:3d}  {good / asked:6.0%}  "
                    f"{np.mean([r['good_bps'] for r in g]):5.1f} of {np.mean([r['asked_bps'] for r in g]):4.1f}   "
-                   f"{sum(r['wrong'] for r in g):5d}  {np.mean([r['locked'] for r in g]):5.0%}")
+                   f"{sum(r['wrong'] for r in g):5d}  {np.mean([r['locked'] for r in g]):5.0%}  {np.mean([r['whole'] for r in g]):5.0%}")
     out.append(f"score: {sum(r['good'] for r in rows) / sum(r['asked'] for r in rows):.3f}")
     return "\n".join(out)
 

@@ -5,7 +5,9 @@
     got = Receiver().receive(heard)                   C5 -> C2 -> C1 -> C6
     got.pcm
 
-One WordCodec packet travels in one C2 block, so a lost block costs its own words and no others.
+A message is one WordCodec stream, cut into 16-byte packets of one C2 block each. The synthetic voice speaks only when
+all of them have arrived; until then the listener hears the audio as it came: half a message made more word errors than
+plain SSB. With one_stream=False and whole_only=False every packet stands alone, and a lost one costs only its own words.
 
 The whole clip is known before it is sent: its packets are spread over all of it, and a packet may go out before its
 words are spoken. A live sender runs later by a packet or two and needs a tail to finish in, but its bit rate, and so
@@ -59,10 +61,10 @@ CARRIERS = (
 @dataclass(frozen=True)
 class PipelineConfig:
     """What the two ends must agree on. Defaults use interleaved length-1024 boxplus polar groups
-    (up to 4 packets over up to 256 slots) with voiced_cap=2.5 and min_block_info=2.8."""
+    (up to 4 packets over up to 256 slots), and one message per transmission that counts only as a whole."""
     carriers: str = "both"
     packet_bytes: int = 16
-    anchor_interval_ms: int | None = 650
+    anchor_interval_ms: int | None = None       # times inside the message: no words lost without them
     coded_bits: int = 1024
     kernel: str = "boxplus"
     spans: tuple[int, ...] = (
@@ -86,14 +88,24 @@ class PipelineConfig:
         3,
         4,
     )
-    min_block_info: float = 2.8
+    min_block_info: float = 0.0     # packets that would get less are held back; 0 sends all, as whole_only needs
+    whole_only: bool = True         # the synthetic voice speaks only when the whole message has arrived
+    one_stream: bool = True         # the packets are pieces of one stream: fewer bits, no use one by one
 
     def __post_init__(self):
         if self.carriers not in CARRIERS:
             raise ValueError(f"carriers must be one of {CARRIERS}: {self.carriers!r}")
+        if self.one_stream and not (self.whole_only and self.interleaved):
+            raise ValueError("one_stream needs whole_only and interleaved: a piece of a stream says nothing by itself")
 
     def codec(self) -> WordCodec:
-        return WordCodec(packet_bytes=self.packet_bytes, anchor_interval_ms=self.anchor_interval_ms)
+        return WordCodec(packet_bytes=None if self.one_stream else self.packet_bytes, anchor_interval_ms=self.anchor_interval_ms)
+
+    def packets(self, events: Sequence[PhonemeEvent]) -> list[bytes]:
+        if not self.one_stream:
+            return self.codec().packets(events)
+        data, n = self.codec().pack(events), self.packet_bytes
+        return [data[i:i + n] for i in range(0, len(data), n)]
 
     def fec(self, budget: float = 1.0) -> HissFec:
         return HissFec(HissConfig(
@@ -174,7 +186,7 @@ class Transmitter:
                 raise ValueError("no frontend: give events or packets")
             events = self.frontend.extract(pcm.astype(np.float32), SAMPLE_RATE_HZ)
         events = list(events or [])
-        packets = self.codec.packets(events) if packets is None else list(packets)
+        packets = cfg.packets(events) if packets is None else list(packets)
 
         lifted = TrebleLift().push(pcm)
         c3 = PitchPhaseEmbedder()
@@ -265,6 +277,7 @@ class Heard:
     locked: bool                        # the hiss was found
     df_hz: float
     shift_ms: int = 0                   # where the sender's slot 0 is in pcm
+    whole: bool = False                 # blocks are a whole message, from its first packet to its last
 
 
 @dataclass
@@ -291,10 +304,12 @@ class Receiver:
             if has_hiss_lock(c5.last_hiss):
                 row = c5.last_hiss["pattern_row"]
                 blocks = self.fec.decode_hiss(hiss, modeh, row)
-                return Heard(pcm, cues, blocks, modeh, hiss, True, float(c5.last_hiss["df"]), self._shift(c5.last_hiss))
+                return Heard(pcm, cues, blocks, modeh, hiss, True, float(c5.last_hiss["df"]),
+                             self._shift(c5.last_hiss), getattr(self.fec, "last_whole", False))
             return Heard(pcm, cues, [], modeh, hiss, False, float(c5.last["df"]))
         modeh, cues = c5.demodulate(pcm, bits_per_slot=WM_MAX_BITS)
-        return Heard(pcm, cues, self.fec.decode_slots(modeh), modeh, [], False, float(c5.last["df"]))
+        blocks = self.fec.decode_slots(modeh)
+        return Heard(pcm, cues, blocks, modeh, [], False, float(c5.last["df"]), whole=getattr(self.fec, "last_whole", False))
 
     def _shift(self, info: dict) -> int:
         """ms from the start of the audio to the sender's slot 0: of the places the hiss's pattern allows, the
@@ -307,7 +322,10 @@ class Receiver:
     def speak(self, heard: Heard, runs: Sequence[Run] | None = None,
               events: Sequence[PhonemeEvent] | None = None) -> Received:
         """runs, or events that are already timed, stand in for what C2 decoded: how the bench tells one part's
-        losses from another's."""
+        losses from another's.
+        Without them, and with whole_only, a message with a piece missing leaves the audio as it was heard."""
+        if events is None and runs is None and self.cfg.whole_only and self.cfg.interleaved and not heard.whole:
+            return Received(np.asarray(heard.pcm, np.float32), [], heard)
         if events is None:
             n10 = A.n_frames(len(heard.pcm))
             events = timed_events(runs_from_blocks(heard.blocks) if runs is None else runs, self.codec, heard.cues, n10,
