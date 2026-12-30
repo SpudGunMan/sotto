@@ -2,6 +2,7 @@
 enabled, and the takes show. Skipped without PySide6. SPDX-License-Identifier: MIT"""
 from __future__ import annotations
 
+import threading
 import time
 
 import numpy as np
@@ -162,6 +163,46 @@ def test_get_recognizer_cancels(app, win, monkeypatch):
     assert wait_for(app, lambda: "recognizer" not in win.busy)
     assert "cancelled" in win.rows["recorded"].info.text()
     assert win.get_btn.text() == "Get the recognizer" and win.s.codec.phonemes == "text"
+
+
+def test_decode_button_fills_left_to_right(app, win, monkeypatch):
+    go = threading.Event()
+    real = win.session.codec.decode
+
+    def slow(*a, **k):
+        assert go.wait(10)
+        r = real(*a, **k)
+        r.info["blocks_ok"] = 1
+        return r
+    monkeypatch.setattr(win.session.codec, "decode", slow)
+    win.session.set_take("received", Take(np.full(16000, 0.1, np.float32)))
+    win._show_take("received")
+    win.s.decode_pace = 0.2                              # expects 0.86 s
+    width = win.decode_btn.width()
+    win.decode_btn.click()
+    seen = []
+    for _ in range(4):
+        pump(app, 0.12)
+        seen.append(win.decode_btn.fraction)
+    assert seen == sorted(seen) and 0 < seen[0] < seen[-1] < 1
+    assert win.decode_btn.text().startswith("Decoding…") and win.decode_btn.width() == width
+    img = win.decode_btn.grab().toImage()
+    full = win.decode_btn.color
+    y = img.height() // 4                                # above the text
+
+    def filled(x):
+        return img.pixelColor(int(x * img.width()), y) == full
+    assert filled(0.1) and not filled(0.95)
+    go.set()
+    assert wait_for(app, lambda: "decode" not in win.busy)
+    assert win.decode_btn.fraction is None and win.decode_btn.text() == "Decode ▸"
+    assert 0.05 < win.s.decode_pace < 1.0 and win.s.decode_pace != 0.2      # learned for next time
+
+
+def test_expected_fraction_never_claims_done():
+    from nascosto.studio.gui.progress_button import expected_fraction
+    f = [expected_fraction(t, 10.0) for t in range(0, 200)]
+    assert f[0] == 0 and abs(f[5] - 0.45) < 1e-9 and f == sorted(f) and f[-1] < 1
 
 
 def test_waveform_survives_bad_samples(app):
