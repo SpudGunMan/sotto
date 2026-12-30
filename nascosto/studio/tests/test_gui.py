@@ -125,6 +125,45 @@ def test_failed_encode_shows_beside_the_take(app, win, monkeypatch):
     assert win.encode_btn.isEnabled()
 
 
+def test_get_recognizer_switches_to_it(app, win, monkeypatch, tmp_path):
+    from nascosto.studio import recognizer as R
+    folder = tmp_path / "zipa"
+
+    def fetch(_folder, progress, _cancel):
+        progress("downloading the model, 40%")
+        folder.mkdir()
+        (folder / "model.int8.onnx").touch()
+        (folder / "tokens.txt").touch()
+        return str(folder)
+    monkeypatch.setattr(R, "PACKAGES", {})
+    monkeypatch.setattr(R, "get_recognizer", fetch)
+    assert win.get_btn.isVisible()
+    win.phon_box.setCurrentIndex(win.phon_box.findData("c1"))
+    win.session.set_take("recorded", Take(np.full(16000, 0.1, np.float32)))
+    win._show_take("recorded")
+    win.encode_btn.click()
+    assert "Get the recognizer" in win.rows["recorded"].info.text()
+    win.phon_box.setCurrentIndex(win.phon_box.findData("text"))
+    win.get_btn.click()
+    assert wait_for(app, lambda: "recognizer" not in win.busy)
+    assert win.s.codec.phonemes == "c1" and win.s.codec.c1_model_dir == str(folder)
+    assert not win.get_btn.isVisible() and not win.text_edit.isEnabled()
+
+
+def test_get_recognizer_cancels(app, win, monkeypatch):
+    from nascosto.studio import recognizer as R
+
+    def fetch(_folder, _progress, cancel):
+        assert cancel.wait(10)
+        raise R.Cancelled
+    monkeypatch.setattr(R, "get_recognizer", fetch)
+    win.get_btn.click()
+    win.get_btn.click()
+    assert wait_for(app, lambda: "recognizer" not in win.busy)
+    assert "cancelled" in win.rows["recorded"].info.text()
+    assert win.get_btn.text() == "Get the recognizer" and win.s.codec.phonemes == "text"
+
+
 def test_waveform_survives_bad_samples(app):
     from nascosto.studio.gui.waveform import WaveformView
     w = WaveformView()
