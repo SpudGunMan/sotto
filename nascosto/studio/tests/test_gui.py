@@ -1,0 +1,109 @@
+"""The window, offscreen: it builds, push to record records, Send stays off until transmit is
+enabled, and the takes show. Skipped without PySide6. SPDX-License-Identifier: MIT"""
+from __future__ import annotations
+
+import time
+
+import numpy as np
+import pytest
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from nascosto.studio import config as C  # noqa: E402
+from nascosto.studio.audio import LoopbackBackend, corpus_clips  # noqa: E402
+from nascosto.studio.codec import PassthroughCodec  # noqa: E402
+from nascosto.studio.session import Session  # noqa: E402
+from nascosto.studio.take import Take  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def win(app, tmp_path):
+    from nascosto.studio.gui.main_window import MainWindow
+    s = C.Settings()
+    s.audio.backend = "loopback"
+    s.audio.tx_out = "loopback:tx"
+    s.audio.rx_in = "loopback:rx"
+    s.audio.mic = "loopback:clip:libri_251_m"
+    sess = Session(s, codec=PassthroughCodec(), realtime=True)
+    sess.set_backend(LoopbackBackend(None, realtime=True))
+    w = MainWindow(s, str(tmp_path / "s.json"), session=sess)
+    w.show()
+    yield w
+    w.close()
+
+
+def pump(app, seconds):
+    t = time.monotonic() + seconds
+    while time.monotonic() < t:
+        app.processEvents()
+        time.sleep(0.01)
+
+
+def wait_for(app, cond, seconds=10.0):
+    t = time.monotonic() + seconds
+    while time.monotonic() < t:
+        app.processEvents()
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_window_builds_with_loopback_devices(win):
+    assert win.backend_box.currentData() == "loopback"
+    assert win.tx_box.findData("loopback:tx") >= 0
+    assert win.rx_box.findData("loopback:rx") >= 0
+    assert not win.tx_enabled.isChecked()
+    assert not win.encode_btn.isEnabled()
+
+
+@pytest.mark.skipif("libri_251_m" not in dict(corpus_clips()), reason="corpus clip missing")
+def test_hold_to_record(app, win):
+    win.rec_btn.pressed.emit()
+    pump(app, 0.6)
+    assert win.session.recording
+    win.rec_btn.released.emit()
+    assert not win.session.recording
+    t = win.session.takes["recorded"]
+    assert t is not None and 0.3 < t.seconds < 2.0
+    assert win.encode_btn.isEnabled()
+
+
+def test_encode_send_loopback_and_decode(app, win):
+    win.session.set_take("recorded", Take(0.3 * np.sin(np.arange(16000) / 16000 * 2 * np.pi * 300)))
+    win._show_take("recorded")
+    win.encode()
+    assert wait_for(app, lambda: win.session.takes["marked"] is not None and "encode" not in win.busy)
+    assert win.send_btn.isEnabled()                      # no radio control: Send plays to the transmitter
+    win.send()
+    assert wait_for(app, lambda: "send" not in win.busy and win.session.takes["received"] is not None, 15)
+    assert abs(win.starts_at.value() - 0.75) < 0.15      # 0.2 s capture lead + 0.3 s lead-in + 0.25 s pad
+    win.decode()
+    assert wait_for(app, lambda: win.session.takes["boosted"] is not None and "decode" not in win.busy)
+
+
+def test_send_needs_transmit_enabled_with_rigctl(app, win):
+    win.session.set_take("recorded", Take(np.zeros(16000, np.float32)))
+    win.session.encode()
+    win._show_take("marked")
+    win.ptt_kind.setCurrentIndex(win.ptt_kind.findData("rigctl"))
+    assert not win.send_btn.isEnabled()
+    assert "off" in win.send_btn.text()
+    win.tx_enabled.setChecked(True)
+    assert win.send_btn.isEnabled()
+    assert "keys the radio" in win.send_btn.text()
+
+
+def test_settings_saved_without_transmit(app, win, tmp_path):
+    win.tx_enabled.setChecked(True)
+    win.snr.setValue(-2.0)
+    back = C.load(str(tmp_path / "s.json"))
+    assert back.channel.snr_db == -2.0
+    assert back.ptt.tx_enabled is False
