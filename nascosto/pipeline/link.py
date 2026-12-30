@@ -21,7 +21,15 @@ import numpy as np
 
 from nascosto.c1_phoneme import WordCodec
 from nascosto.c1_phoneme import symbols as S
-from nascosto.c2_fec import HissConfig, HissFec, plan_spans, slot_weights
+from nascosto.c2_fec import (
+    HissConfig,
+    HissFec,
+    InterleaveConfig,
+    InterleavedFec,
+    group_spans,
+    plan_spans,
+    slot_weights,
+)
 from nascosto.c3_wm_tx import PitchPhaseEmbedder, TrebleLift
 from nascosto.c3_wm_tx.hiss import PERIOD
 from nascosto.c5_wm_rx import WmReceiver
@@ -50,8 +58,8 @@ CARRIERS = (
 
 @dataclass(frozen=True)
 class PipelineConfig:
-    """What the two ends must agree on. The defaults are the settings PR 239's tests use for C2's length-1024 code,
-    with a 32-slot span added: without it no more than 62 bit/s fit, and C1's real recognizer needs up to 85."""
+    """What the two ends must agree on. Defaults use interleaved length-1024 boxplus polar groups
+    (up to 4 packets over up to 256 slots) with voiced_cap=2.5 and min_block_info=2.8."""
     carriers: str = "both"
     packet_bytes: int = 16
     anchor_interval_ms: int | None = 650
@@ -64,10 +72,21 @@ class PipelineConfig:
         128,
         160,
         192,
+        224,
         256,
     )
     margin: float = 2.5
     next_margin: float = -4.0
+    interleaved: bool = True
+    list_size: int = 64
+    voiced_cap: float = 2.5
+    group_sizes: tuple[int, ...] = (
+        1,
+        2,
+        3,
+        4,
+    )
+    min_block_info: float = 2.8
 
     def __post_init__(self):
         if self.carriers not in CARRIERS:
@@ -80,11 +99,25 @@ class PipelineConfig:
         return HissFec(HissConfig(
             block_bytes=self.packet_bytes,
             coded_bits=self.coded_bits,
+            list_size=self.list_size,
             kernel=self.kernel,
             spans=self.spans,
             energy_budget=budget,
+            voiced_cap=self.voiced_cap,
             margin=self.margin,
             next_margin=self.next_margin,
+        ))
+
+    def interleaved_fec(self) -> InterleavedFec:
+        return InterleavedFec(InterleaveConfig(
+            block_bytes=self.packet_bytes,
+            coded_bits=self.coded_bits,
+            kernel=self.kernel,
+            list_size=self.list_size,
+            group_sizes=self.group_sizes,
+            spans=self.spans,
+            min_block_info=self.min_block_info,
+            voiced_cap=self.voiced_cap,
         ))
 
 
@@ -148,10 +181,16 @@ class Transmitter:
         n_slots = len(pcm) // WM_SLOT_SAMPLES_16K
         mask = c3.voiced_mask(lifted)[:n_slots]
         weights = slot_weights(lifted, mask)
-        budget = fit_budget(weights, cfg.spans, len(packets))
-        fec = cfg.fec(budget)
-        n_sent = min(len(packets), len(plan_spans(weights, cfg.spans, budget)))
-        hiss, modeh, used = fec.encode_both_adaptive(b"".join(packets[:n_sent]), mask, weights)
+        if cfg.interleaved:
+            fec = cfg.interleaved_fec()
+            hiss, modeh, groups = fec.encode_both(packets, mask, weights)
+            n_sent = sum(g.n_blocks for g in groups)
+            used = group_spans(groups)
+        else:
+            budget = fit_budget(weights, cfg.spans, len(packets))
+            fec = cfg.fec(budget)
+            n_sent = min(len(packets), len(plan_spans(weights, cfg.spans, budget)))
+            hiss, modeh, used = fec.encode_both_adaptive(b"".join(packets[:n_sent]), mask, weights)
         if cfg.carriers == "modeh":
             hiss = []
         out = c3.embed(lifted, modeh, hiss=hiss)
@@ -242,7 +281,7 @@ class Receiver:
         self.cfg = cfg or PipelineConfig()
         self.starts_at_s = starts_at_s
         self.codec = self.cfg.codec()
-        self.fec = self.cfg.fec()                               # the budget is the sender's business
+        self.fec = self.cfg.interleaved_fec() if self.cfg.interleaved else self.cfg.fec()
         self.c6 = replace(c6 or C6Config(), rx_align="off")     # timed_events has done it
 
     def listen(self, pcm: np.ndarray) -> Heard:

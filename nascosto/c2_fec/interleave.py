@@ -78,7 +78,7 @@ class InterleaveConfig:
     min_probe_info: float = 72.0        # skip candidates whose best block holds less soft MI
     medium_coherence_z: float = 2.5
     strong_coherence_z: float = 4.0
-    max_trials_per_12s: int = 280
+    max_trials_per_12s: int = 120
 
     def __post_init__(self):
         if self.crc_bits not in framing.CRC_POLY:
