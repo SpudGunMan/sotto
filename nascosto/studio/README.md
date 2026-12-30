@@ -3,7 +3,7 @@
 A desktop app to try Nascosto on real audio: record a voice, look at it and listen, encode it, send
 it to a transmitter (keying the radio through rigctld), receive it, decode it and compare.
 
-![Nascosto Studio after a loopback run](studio.png)
+![Nascosto Studio decoding a simulated take](studio.png)
 
 ```sh
 python -m nascosto.studio                      # the window
@@ -23,7 +23,7 @@ Run it from the repository root (it needs `tts/` for SottoTTS's symbol table).
 | Send | `Send` keys the radio (with rigctld), waits the lead-in, plays the marked audio to the transmitter device, waits the tail and unkeys. Escape or `Stop sending` cuts it short. |
 | Receive | `Receive` records the receiver device until you click it again. With "Record the receiver while sending" (Audio tab) every Send records the receiver too, and fills in where the message starts. |
 | Simulate | `Simulate channel ▸` puts the marked audio through C4's HF channel (Channel tab) straight into Received, with no audio devices. |
-| Decode | `Decode ▸` (Ctrl+D) reads the received audio and rebuilds the voice. The words that arrived show under the boosted take: `·` between packets, `…` for a lost one, `/phones/` for a word that was spelled out. |
+| Decode | `Decode ▸` (Ctrl+D) reads the received audio and rebuilds the voice. The button fills from left to right as it goes: an estimate from the take's length and how long the last decode took on this computer, so it slows near the end when a take needs longer. The words that arrived show under the boosted take: `·` between packets, `…` for a lost one, `/phones/` for a word that was spelled out. |
 
 "Message starts at" next to Receive is where the sender's take begins in the received audio. The
 receiver only knows the sender's clock to within 2.05 s, so set it to within a second when you load
@@ -103,7 +103,7 @@ or a virtual environment with `pip install -r nascosto/studio/requirements.txt`.
 | `recognizer.py` | Downloads C1's recognizer |
 | `ptt.py` | `NullPtt`, `RigctlNetPtt` and the band guard |
 | `config.py`, `take.py` | Settings and takes |
-| `gui/` | The PySide6 window and waveform view |
+| `gui/` | The PySide6 window, waveform view and the button that fills |
 | `tests/` | Core, codecs (a stand-in round trip through the loopback channel) and the window offscreen |
 
 Only `gui/` imports Qt. `python -m pytest -q nascosto/studio/tests` runs them all (the window

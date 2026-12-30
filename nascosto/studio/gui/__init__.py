@@ -15,6 +15,6 @@ def run(settings_path: str | None = None, backend: str | None = None) -> int:
     if backend:
         s.audio.backend = backend
     win = MainWindow(s, settings_path)
-    win.resize(1280, 900)
+    win.resize(1280, 760)
     win.show()
     return app.exec()
