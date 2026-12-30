@@ -112,4 +112,4 @@ NASCOSTO_SWEEP=OUT python -m pytest nascosto/tests/test_e2e_gates.py -k mileston
 
 `pip install sherpa-onnx kaldi_native_fbank`. Both models are in sherpa-onnx's GitHub releases, tag `asr-models`:
 `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8` and `sherpa-onnx-zipa-small-crctc-multi-lang-int8-2026-02-12`. `espeak-ng` should be installed: C6's voices learned its spelling.
-`measured.json` is the sweep's summary.
+`measured.json` is the sweep's summary. `linkbench.py` scores the link alone in a minute; [TUNING.md](TUNING.md) is the brief for improving it.
