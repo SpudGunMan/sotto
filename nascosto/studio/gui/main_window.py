@@ -217,8 +217,8 @@ class MainWindow(QMainWindow):
         self.rows["recorded"].actions.addWidget(self.text_edit, 1)
         self.rows["recorded"].actions.addWidget(self.encode_btn)
         self.get_btn = QPushButton()
-        self.get_btn.setToolTip("Downloads C1's recognizer, which hears the words so you needn't type them: a 57 MB "
-                                "model and, if this Python lacks them, two packages (about 30 MB), all into "
+        self.get_btn.setToolTip("Downloads C1's recognizer, which hears the words so you needn't type them: a 132 MB "
+                                "model and, if this Python lacks it, sherpa-onnx to run it, all into "
                                 + C.data_dir())
         self.get_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.get_btn.clicked.connect(self.get_recognizer)
@@ -421,7 +421,7 @@ class MainWindow(QMainWindow):
             self.phon_box.addItem(label, k)
         self.phon_box.currentIndexChanged.connect(self._codec_changed)
         self.model_dir = QLineEdit()
-        self.model_dir.setPlaceholderText("folder of sherpa-onnx-zipa-small-crctc-…")
+        self.model_dir.setPlaceholderText("folder of C1's model")
         self.model_dir.editingFinished.connect(self._codec_changed)
         browse = QPushButton("Browse…")
         browse.clicked.connect(self._browse_model)
@@ -648,7 +648,7 @@ class MainWindow(QMainWindow):
         self._save()
 
     def _browse_model(self):
-        d = QFileDialog.getExistingDirectory(self, "ZIPA model folder", self.model_dir.text())
+        d = QFileDialog.getExistingDirectory(self, "C1's model folder", self.model_dir.text())
         if d:
             self.model_dir.setText(d)
             self._codec_changed()
@@ -876,8 +876,9 @@ class MainWindow(QMainWindow):
         self.text_edit.setPlaceholderText("Type what you said, then press Encode" if typed
                                           else "Not needed: see 'Phonemes from' in the Codec tab")
         getting = "recognizer" in self.busy
-        self.get_btn.setVisible(getting or not self._have_recognizer)
-        self.get_btn.setText("Cancel download" if getting else "Get the recognizer")
+        old = self._have_recognizer and R.outdated(self.s.codec.c1_model_dir)
+        self.get_btn.setVisible(getting or old or not self._have_recognizer)
+        self.get_btn.setText("Cancel download" if getting else "Get the better recognizer" if old else "Get the recognizer")
         self.encode_btn.setEnabled(t["recorded"] is not None and "encode" not in self.busy and not sending)
         self.sim_btn.setEnabled(t["marked"] is not None and not sending)
         self.decode_btn.setEnabled(t["received"] is not None and "decode" not in self.busy and not self.session.receiving)

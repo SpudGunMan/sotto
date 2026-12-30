@@ -452,6 +452,17 @@ class CtcWords(_Sherpa):
         return heard
 
 
+def writes_words(folder: str) -> bool:
+    """Whether the model in folder writes words (CtcWords) or phones (CtcPhones)."""
+    with open(_one(folder, "tokens.txt"), encoding="utf-8") as f:
+        return sum(line.startswith("▁") for line in f) > 100
+
+
+def open_recognizer(folder: str, threads: int = 2) -> Recognizer:
+    """The recognizer for the model in folder: CtcWords for one that writes words, CtcPhones for one that writes phones."""
+    return (CtcWords if writes_words(folder) else CtcPhones)(folder, threads=threads)
+
+
 def _one(folder: str, pattern: str) -> str:
     got = sorted(glob.glob(os.path.join(folder, pattern)))
     if not got:

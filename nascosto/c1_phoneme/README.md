@@ -94,17 +94,18 @@ meets, and put the effort into C3's bits. The default stays at 15 ms until the g
 
 ## Recognizers
 
-All three run as they would live, 100 ms at a time, behind the `Recognizer` protocol. Phone errors:
+They run as they would live, 100 ms at a time, behind the `Recognizer` protocol. Phone errors:
 
 | Class | Model | human | synth., everyday | synth., ham | TIMIT sample |
 |---|---|---|---|---|---|
 | **`CtcPhones`** (a CTC phone model, the gate's kind) | ZIPA small CTC, int8 | **6.4%** | 11.8% | 18.5% | 22.9% |
-| `CtcWords` (words, then SottoTTS's front end) | NVIDIA FastConformer streaming 80 ms, int8 | 3.3% | 4.9% | 14.9% | 20.9% |
+| **`CtcWords`** (words, then SottoTTS's front end; what the pipeline is measured with) | NVIDIA FastConformer streaming multi, 80 ms ahead, int8 | 3.8% | 6.9% | 19.6% | |
+| the same | NVIDIA FastConformer streaming 80 ms, int8 | 3.3% | 4.9% | 14.9% | 20.9% |
 | `TinyPhones` | sherpa-onnx keyword spotter zh-en 3M | 10.7% | 43.1% | 32.2% | 21.4% |
 
-- **Timing** of phone starts, median error against the aligner on the human clips: 18, 62 and 18 ms.
+- **Timing** of phone starts, median error against the aligner on the human clips: 18, 68, 62 and 18 ms.
 - **Delay** from the end of a phone to its event: about 1.0 to 1.2 s (95%: under 1.8 s).
-- **Packed at 15 ms**, what they heard takes 70.5, 67.3 and 67.8 bps on the human clips.
+- **Packed at 15 ms**, what they heard takes 70.5, 68.5, 67.3 and 67.8 bps on the human clips.
 - `CtcPhones` and `TinyPhones` give no usable word spaces or stress. `spelling.py` puts them back by
   likelihood, about 95% right on known phones, which also brings the rate down from 100 bps.
 - `TinyPhones` is the size an embedded transmitter could carry. It meets the 12% on the human clips
@@ -113,8 +114,12 @@ All three run as they would live, 100 ms at a time, behind the `Recognizer` prot
 | Model | Source | Size | Licence |
 |---|---|---|---|
 | ZIPA small CTC (64 M weights) | sherpa-onnx release `asr-models`, `sherpa-onnx-zipa-small-crctc-multi-lang-int8-2026-02-12.tar.bz2` | 71 MB | CC BY 4.0 |
-| FastConformer hybrid large streaming 80 ms (114 M) | same release, `sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms-int8.tar.bz2` | 132 MB | NVIDIA NGC terms of use; the archive holds no licence file, so check before shipping it |
+| FastConformer hybrid large streaming multi (114 M) | [NVIDIA on Hugging Face](https://huggingface.co/nvidia/stt_en_fastconformer_hybrid_large_streaming_multi), converted with [tools/export_words_model.py](tools/export_words_model.py); ready to use in [sotto's release](https://github.com/baitisj/sotto/releases/tag/nascosto-words-1) | 132 MB | CC BY 4.0 |
+| FastConformer hybrid large streaming 80 ms (114 M) | same release, `sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms-int8.tar.bz2` | 132 MB | NVIDIA's NGC terms of use, says its [NGC page](https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/stt_en_fastconformer_hybrid_large_streaming_80ms); so the one above is used |
 | KWS zipformer zh-en (3 M) | release `kws-models`, `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2` | 13 MB | Apache-2.0 according to a redistributor; the archive holds no licence file |
+
+`open_recognizer(folder)` picks the class by what the model writes. On the human clips the multi model makes 5.9% word errors 80 ms ahead, and
+8.8% and 7.9% at 480 and 1040 ms, so listening further ahead didn't pay.
 
 ZIPA isn't a streaming model. It is run over a sliding window: 4 s back, 0.32 s of new speech,
 0.64 s ahead. A custom model replaces it by subclassing `_Base` or by meeting `Recognizer`.

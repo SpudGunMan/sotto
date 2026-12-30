@@ -135,7 +135,7 @@ def test_get_recognizer_switches_to_it(app, win, monkeypatch, tmp_path):
         (folder / "model.int8.onnx").touch()
         (folder / "tokens.txt").touch()
         return str(folder)
-    monkeypatch.setattr(R, "PACKAGES", {})
+    monkeypatch.setattr(R, "PHONE_PACKAGES", {})
     monkeypatch.setattr(R, "get_recognizer", fetch)
     assert win.get_btn.isVisible()
     win.phon_box.setCurrentIndex(win.phon_box.findData("c1"))

@@ -124,10 +124,10 @@ class PipelineCodec:
         if self._frontend is None:
             if not self.c1_model_dir:
                 raise CodecError("C1's recognizer isn't here yet: press 'Get the recognizer'")
-            from nascosto.c1_phoneme import CtcPhones, SpeechFrontend
+            from nascosto.c1_phoneme import SpeechFrontend, open_recognizer
             use_packages()
             _say(progress, "loading C1's recognizer")
-            self._frontend = SpeechFrontend(CtcPhones(self.c1_model_dir))
+            self._frontend = SpeechFrontend(open_recognizer(self.c1_model_dir))
         return self._frontend
 
     def encode(self, pcm: np.ndarray, progress: Progress = None, text: str | None = None, **_) -> EncodeResult:
@@ -213,13 +213,13 @@ class StandInCodec:
         return self.words_codec.packets_words(tws, end_ms=end_ms) if tws else []
 
     def _c1_packets(self, pcm: np.ndarray, progress: Progress) -> tuple[list[bytes], list]:
-        from nascosto.c1_phoneme import CtcPhones, recognize
+        from nascosto.c1_phoneme import open_recognizer, recognize
         if not self.c1_model_dir:
             raise CodecError("C1's recognizer isn't here yet: press 'Get the recognizer'")
         if self._recognizer is None:
             use_packages()
             _say(progress, "loading C1's recognizer")
-            self._recognizer = CtcPhones(self.c1_model_dir)
+            self._recognizer = open_recognizer(self.c1_model_dir)
         _say(progress, "C1: hearing phonemes")
         self._recognizer.reset()
         events = recognize(self._recognizer, np.asarray(pcm, np.float32))
