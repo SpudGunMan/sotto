@@ -27,6 +27,8 @@ SPDX-License-Identifier: MIT
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 from scipy import signal
 
@@ -91,20 +93,27 @@ _REF = np.stack([WINDOW * np.exp(-2j * np.pi * (b * (s + np.arange(SYMBOL)) % SL
                  for b, s in zip(TONES, START)])
 
 
+@lru_cache(maxsize=4)
+def _turn(df: float, n: int) -> np.ndarray:
+    return np.exp(-2j * np.pi * df / SR * np.arange(n))
+
+
 def cells(a: np.ndarray, df: float, start: int, n: int) -> np.ndarray:
     """[slot, tone] correlation of every symbol with its tone, df Hz taken off, slot 0 at sample start."""
-    t = np.arange(len(a))
-    a = a * np.exp(-2j * np.pi * df * (t - start) / SR) if df else a
-    if start < 0:
-        a = np.concatenate([np.zeros(-start, complex), a])
-        start = 0
     need = start + (n + 1) * SLOT + SYMBOL
+    a = a[:max(need, 0)]
+    if df:
+        a = a * (_turn(df, len(a)) * np.exp(2j * np.pi * df * start / SR)).astype(a.dtype)
+    if start < 0:
+        a = np.concatenate([np.zeros(-start, a.dtype), a])
+        start, need = 0, need - start
     if need > len(a):
-        a = np.concatenate([a, np.zeros(need - len(a), complex)])
+        a = np.concatenate([a, np.zeros(need - len(a), a.dtype)])
     v = np.lib.stride_tricks.sliding_window_view(a, SYMBOL)
     out = np.empty((n, N_TONES), complex)
+    ref = _REF.astype(a.dtype)
     for i, s in enumerate(START):
-        out[:, i] = v[start + s:start + s + n * SLOT:SLOT] @ _REF[i]
+        out[:, i] = v[start + s:start + s + n * SLOT:SLOT] @ ref[i]
     return out
 
 
@@ -124,6 +133,14 @@ def shapes(delays_s, taus=(0, 1.5e-3, 3e-3, 4.5e-3)) -> np.ndarray:
 ACQ_SHAPES = shapes(np.arange(-32, 33, 4) / SR)
 
 
+@lru_cache(maxsize=8)
+def _near_dft(span: int, near_hz: float, nfft: int) -> tuple[np.ndarray, np.ndarray]:
+    """The few bins of an nfft-point FFT that lie within near_hz, as a matrix: faster than the whole FFT."""
+    fr = np.fft.fftfreq(nfft, SLOT / SR)
+    k = np.flatnonzero(np.abs(fr) <= near_hz)
+    return fr[k], np.exp(-2j * np.pi * np.outer(k, np.arange(span)) / nfft).astype(np.complex64)
+
+
 _MASK = np.where(KNOWN, np.conj(PN), 0)                                 # [row, tone]
 
 
@@ -135,18 +152,21 @@ def pattern_search(w: np.ndarray, span: int = 64, near_hz: float = 6.0, nfft: in
     n = len(w)
     p0s = _ROWS if rows0 is None else np.atleast_1d(rows0)
     ns = shapes_.shape[1]
+    w = w.astype(np.complex64)
     # z[t, row, shape]: slot t's known cells read as pattern row `row`, added across the band
-    z = (w @ (_MASK.T[:, :, None] * shapes_[:, None, :]).reshape(N_TONES, -1)).reshape(n, PERIOD, ns)
-    xb = z[np.arange(n)[None, :], (p0s[:, None] + np.arange(n)[None, :]) % PERIOD]    # [P, n, shapes]
-    fr = np.fft.fftfreq(nfft, SLOT / SR)
-    near = np.abs(fr) <= near_hz
+    undo = (_MASK.T[:, :, None] * shapes_[:, None, :]).reshape(N_TONES, -1).astype(np.complex64)
+    z = (w @ undo).reshape(n, PERIOD, ns)
+    xb = z[np.arange(n)[:, None], (p0s[None, :] + np.arange(n)[:, None]) % PERIOD].reshape(n, -1)    # [n, P * shapes]
     span = min(span, n)
+    fr, turn = _near_dft(span, near_hz, nfft)
     q = 0.0
     for t in range(0, n - span + 1, max(span // 2, 1)):
-        q = q + np.abs(np.fft.fft(xb[:, t:t + span], nfft, axis=1)[:, near]) ** 2
+        y = turn @ xb[t:t + span]
+        q = q + (y.real ** 2 + y.imag ** 2)
+    q = q.reshape(len(fr), len(p0s), ns).transpose(1, 0, 2)
     q = q.max(2)
     k = q.argmax(1)
-    return q[np.arange(len(p0s)), k], fr[near][k]
+    return q[np.arange(len(p0s)), k], fr[k]
 
 
 class HissReader:
@@ -175,6 +195,7 @@ class HissReader:
         to half the start grid is a delay, which the filter shapes tried take care of. peak: the
         winner's sum over the median of the 64 rows half a slot away, where nothing lines up."""
         p = self.p
+        a = a.astype(np.complex64)      # plenty for a search, and twice as fast
         if df_hint is None:
             dfs = np.arange(-p.df_max, p.df_max + 1e-9, p.df_step)
         else:
