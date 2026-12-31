@@ -16,6 +16,10 @@
 # picks the Python for make tables, make check-tables, make check and the VARIANT=v3.5 codebook.
 PREFIX ?= /usr/local
 PYTHON ?= python3
+# The plain ARMv8 code of numpy's OpenBLAS, for the tests too: c/Makefile says why.
+ifeq ($(shell uname -m),aarch64)
+export OPENBLAS_CORETYPE ?= ARMV8
+endif
 CODEC2_LIB = build/codec2/src/libcodec2.so
 
 all: lib

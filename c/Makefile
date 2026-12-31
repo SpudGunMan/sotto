@@ -8,10 +8,16 @@
 #   make clean all CODEBOOK=sim/data/shape_msvq_9988.npz   for another codebook
 #   make tables          regenerate the committed tables from sim/data/*.npz (needs numpy, scipy)
 #   make check-tables    fail if the committed tables differ from what the generators write
+#                        (floating-point tables may differ in the last digits, as they do on ARM)
 # The generated tables (sotto_codebook.c, sotto_hiss_tables.c, fixed/fx_tables.c) are committed,
 # so the default build needs no Python. VARIANT=v3.5 or another CODEBOOK generates its own
 # codebook source (sotto_codebook_gen.c) with Python and numpy.
 PYTHON ?= python3
+# On some ARM machines (virtual ones above all) numpy's OpenBLAS picks code for a CPU feature that
+# is not there and dies with "Illegal instruction"; its plain ARMv8 code runs on all of them.
+ifeq ($(shell uname -m),aarch64)
+export OPENBLAS_CORETYPE ?= ARMV8
+endif
 # VARIANT=v3.6: 9+9+8+8 codebook in 8-bit values, energy from the rate-K envelope
 # VARIANT=v3.7: v3.6 plus a pitch candidate at a third of Codec 2's estimate (encoder only,
 #               same frames as v3.6)
@@ -228,10 +234,8 @@ tables:
 check-tables:
 	rm -rf tables.chk && mkdir -p tables.chk/fixed
 	$(call gen_tables,c/tables.chk)
-	@stale=; for f in $(TABLES); do cmp -s $$f tables.chk/$$f || stale="$$stale $$f"; done; \
-	if [ -n "$$stale" ]; then echo "stale generated tables:$$stale (run make tables, commit them)"; \
-	  for f in $$stale; do diff -u $$f tables.chk/$$f | head -20; done; exit 1; fi; \
-	rm -rf tables.chk; echo "generated tables match the generators"
+	cd .. && $(PYTHON) tools/check_tables.py c c/tables.chk $(TABLES)
+	rm -rf tables.chk
 
 sotto.o: sotto.c sotto.h sotto_codebook.h sotto_internal.h sotto_fft.h sotto_model.h sotto_nlp.h
 sotto_model.o: sotto_model.c sotto_model.h sotto_fft.h
