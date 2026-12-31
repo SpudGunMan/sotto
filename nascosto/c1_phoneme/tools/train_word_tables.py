@@ -1,16 +1,21 @@
-"""Train data/word_tables.npz, WordCodec's word predictor: how likely each of 65,000 words is after the two before it.
+"""Train data/word_tables.npz, WordCodec's word predictor: how likely each of 65,000 words is after the two before it, as
+books have it and as talks do, and a list of 150,000 rarer words.
 
-    python train_word_tables.py text  DIR SHARD.jsonl.gz ...     # each shard -> DIR/SHARD.txt, one sentence a line
-    python train_word_tables.py words DIR                        # -> DIR/vocab.txt, DIR/train.txt
-    lmplz -o 3 --prune 0 30 100 --limit_vocab_file DIR/vocab.txt --discount_fallback --skip_symbols \\
-          -S 4G -T DIR < DIR/train.txt > DIR/words.arpa
-    python train_word_tables.py pack  DIR                        # -> data/word_tables.npz
+    python train_word_tables.py text  DIR/books SHARD.jsonl.gz ...      # each shard -> DIR/books/SHARD.txt, one sentence
+    python train_word_tables.py text  DIR/talks SHARD.jsonl.gz ...      # a line
+    python train_word_tables.py words DIR                               # -> DIR/vocab.txt (kept if there), DIR/rare.json
+    for k in books talks; do
+      python train_word_tables.py lines DIR/$k | lmplz -o 3 --prune 0 25 75 --limit_vocab_file DIR/vocab.txt \\
+          --discount_fallback --skip_symbols -S 3G -T DIR > DIR/$k.arpa
+    done
+    python train_word_tables.py pack  DIR                               # -> data/word_tables.npz
 
-lmplz is KenLM's (github.com/kpu/kenlm). The shipped table was made from two shards of the Common Pile on Hugging Face:
-- common-pile/project_gutenberg, v0/documents/00000_pg.jsonl.gz: books in the public domain, 127 million words
-- common-pile/youtube, 00000_youtube_commons.jsonl.gz: transcripts of talks and videos under CC BY, 99 million words
-and made-up amateur radio exchanges (ham()). A book or transcript that holds two runs of five words from the test clips is
-left out whole, so the clips are new to the table. About 15 minutes on 4 cores, 8 GB of memory.
+lmplz is KenLM's (github.com/kpu/kenlm). The shipped tables were made from five shards each of the Common Pile on Hugging Face:
+- common-pile/project_gutenberg, v0/documents/00000 to 00004_pg.jsonl.gz: books in the public domain, 610 million words
+- common-pile/youtube, 00000 to 00004_youtube_commons.jsonl.gz: transcripts of talks and videos under CC BY, 495 million words
+and made-up amateur radio exchanges (ham()) for both. Their vocab.txt is the one from the first shard of each. A book or
+transcript that holds two runs of five words from the test clips is left out whole, so the clips are new to the tables.
+About 40 minutes on 4 cores, 8 GB of memory and 15 GB of disk.
 SPDX-License-Identifier: MIT
 """
 from __future__ import annotations
@@ -29,8 +34,16 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+sys.path.insert(0, ROOT)
+from nascosto.c1_phoneme.word_codec import sound_hash, sound_of  # noqa: E402
+
 OUT = os.path.join(HERE, "..", "data", "word_tables.npz")
 N_WORDS = 65000
+N_RARE = 150_000
+KINDS = (
+    "books",
+    "talks",
+)
 HAM_LINES = 400_000
 
 NATO = (
@@ -143,87 +156,127 @@ def ham(rng: random.Random) -> str:
     ))()
 
 
+def shards(folder: str) -> list[str]:
+    return sorted(glob.glob(os.path.join(folder, "*.txt")))
+
+
+def count(path: str) -> Counter:
+    c: Counter = Counter()
+    with open(path) as f:
+        for line in f:
+            c.update(line.split())
+    return Counter({w: n for w, n in c.items() if n > 1 and len(w) < 25})
+
+
 def words(folder: str) -> None:
-    rng = random.Random(1)
-    parts = sorted(p for p in glob.glob(os.path.join(folder, "*.txt")) if os.path.basename(p) not in ("vocab.txt", "train.txt"))
     share: Counter = Counter()
-    with open(os.path.join(folder, "train.txt"), "w") as out:
-        for p in parts:
+    with Pool(3) as pool:
+        for k in KINDS:
             c: Counter = Counter()
-            run: list[str] = []
-            left = 1
-            with open(p) as f:
-                for line in f:
-                    run.append(line.strip())
-                    left -= 1
-                    if left <= 0:               # a recognizer writes no full stops: join up to four sentences
-                        one = " ".join(run)
-                        c.update(one.split())
-                        out.write(one + "\n")
-                        run, left = [], rng.randint(1, 4)
+            for one in pool.imap_unordered(count, shards(os.path.join(folder, k))):
+                c.update(one)
             n = sum(c.values())
-            for w, k in c.items():
-                share[w] += k / n / len(parts)
-        for _ in range(HAM_LINES):
-            out.write(ham(rng) + "\n")
-    keep = list(dict.fromkeys(NATO + DIGITS + MORE_WORDS))
-    have = set(keep)
-    keep += [w for w, _ in share.most_common(N_WORDS + len(keep)) if w not in have][:N_WORDS - len(keep)]
-    with open(os.path.join(folder, "vocab.txt"), "w") as f:
-        f.write(" ".join(keep))
+            for w, x in c.items():
+                if x > 2:
+                    share[w] += x / n / len(KINDS)
+    ranked = sorted(share, key=lambda w: (-share[w], w))
+    vocab = os.path.join(folder, "vocab.txt")
+    if not os.path.isfile(vocab):
+        keep = list(dict.fromkeys(NATO + DIGITS + MORE_WORDS))
+        have = set(keep)
+        keep += [w for w in ranked if w not in have][:N_WORDS - len(keep)]
+        with open(vocab, "w") as f:
+            f.write(" ".join(keep))
+    with open(vocab) as f:
+        have = set(f.read().split())
+    with open(os.path.join(folder, "rare.json"), "w") as f:
+        json.dump([(w, share[w]) for w in ranked if w not in have][:N_RARE], f)
 
 
-def pack(folder: str) -> None:
-    """ARPA -> npz. Chances and back-off weights are kept as whole eighths of a bit, and turned into integers by a table
-    that is in the file too, so that both ends compute with the very same numbers."""
-    grams: list[list[tuple]] = [[], [], [], []]
+def lines(folder: str) -> None:
+    """All of a kind's text to stdout. A recognizer writes no full stops, so up to four sentences are joined."""
+    rng = random.Random(1)
+    for p in shards(folder):
+        run: list[str] = []
+        left = 1
+        with open(p) as f:
+            for line in f:
+                run.append(line.strip())
+                left -= 1
+                if left <= 0:
+                    print(" ".join(run))
+                    run, left = [], rng.randint(1, 4)
+    for _ in range(HAM_LINES):
+        print(ham(rng))
+
+
+def grams_of(path: str) -> list[dict]:
+    grams: list[dict] = [{}, {}, {}, {}]
     order = 0
-    with open(os.path.join(folder, "words.arpa")) as f:
+    with open(path) as f:
         for line in f:
             if line[0] == "\\":
                 order = int(line[1]) if line[1].isdigit() else 0
             elif order and line.strip():
                 p, w, *bo = line.rstrip("\n").split("\t")
-                grams[order].append((w, float(p), float(bo[0]) if bo else 0.0))
-    skip = {"<unk>", "</s>"}
-    uni = sorted((g for g in grams[1] if g[0] not in skip and g[0] != "<s>"), key=lambda g: (-g[1], g[0]))
-    ids = {w: i for i, (w, _, _) in enumerate(uni)}
-    start = ids["<s>"] = len(uni)               # only ever a word before
-    uni += [(w, -99.0, b) for w, _, b in grams[1] if w == "<s>"]
+                grams[order][w] = float(p), float(bo[0]) if bo else 0.0
+    return grams
+
+
+def pack(folder: str) -> None:
+    """ARPA -> npz. Chances and back-off weights are kept as whole eighths of a bit, and turned into integers by a table
+    that is in the file too, so that both ends compute with the very same numbers."""
+    models = {k: grams_of(os.path.join(folder, k + ".arpa")) for k in KINDS}
+    with open(os.path.join(folder, "vocab.txt")) as f:
+        vocab = f.read().split()
+    never = -9.0                                    # a word that one of the two never saw
+    uni = {k: {w: m[1].get(w, (never, 0.0)) for w in vocab} for k, m in models.items()}
+    vocab.sort(key=lambda w: (-sum(10 ** uni[k][w][0] for k in KINDS), w))
+    ids = {w: i for i, w in enumerate(vocab)}
+    start = ids["<s>"] = len(vocab)                 # only ever a word before
     q = lambda lg: np.clip(np.round(-np.asarray(lg) * np.log2(10) * 8), 0, 255).astype(np.uint8)
     bq = lambda lg: np.clip(np.round(-np.asarray(lg) * np.log2(10) * 8) + 64, 0, 255).astype(np.uint8)
-
-    def table(n):
-        rows = []
-        for g, p, b in grams[n]:
-            w = g.split(" ")
-            if not skip & set(w):
-                rows.append(([ids[x] for x in w], p, b))
-        rows.sort(key=lambda r: r[0])
-        return np.array([r[0] for r in rows], np.int64), [r[1] for r in rows], [r[2] for r in rows]
-    two, p2, b2 = table(2)
-    three, p3, _ = table(3)
-    key = two[:, 0] << 16 | two[:, 1]
-    at = np.searchsorted(key, three[:, 0] << 16 | three[:, 1])
-    ok = (at < len(key)) & (key[np.minimum(at, len(key) - 1)] == (three[:, 0] << 16 | three[:, 1]))
+    step = lambda x: np.diff(x, prepend=0).astype(np.uint16)        # packs better; np.cumsum in 16 bits undoes it
+    out = {}
+    for k, m in models.items():
+        def table(n):
+            rows = [([ids[x] for x in g.split(" ")], p, b) for g, (p, b) in m[n].items() if all(x in ids for x in g.split(" "))]
+            rows.sort(key=lambda r: r[0])
+            return np.array([r[0] for r in rows], np.int64), [r[1] for r in rows], np.array([r[2] for r in rows])
+        two, p2, b2 = table(2)
+        three, p3, _ = table(3)
+        key, want = two[:, 0] << 16 | two[:, 1], three[:, 0] << 16 | three[:, 1]
+        at = np.minimum(np.searchsorted(key, want), len(key) - 1)
+        ok = key[at] == want
+        tri_n = np.bincount(at[ok], minlength=len(two))
+        out.update({
+            f"{k}_uni_q": q([uni[k][w][0] for w in vocab]),
+            f"{k}_uni_b": bq([uni[k][w][1] for w in vocab] + [m[1]["<s>"][1]]),
+            f"{k}_bi_n": np.bincount(two[:, 0], minlength=start + 1).astype(np.uint16),
+            f"{k}_bi_step": step(two[:, 1]),
+            f"{k}_bi_q": q(p2),
+            f"{k}_bi_b": bq(np.where(tri_n > 0, b2, 0.0)),          # read only where a triple begins with the pair
+            f"{k}_tri_n": tri_n.astype(np.uint16),
+            f"{k}_tri_step": step(three[ok, 2]),
+            f"{k}_tri_q": q(np.asarray(p3)[ok]),
+        })
+        print(k, len(two), "pairs,", int(ok.sum()), "triples")
+    with open(os.path.join(folder, "rare.json")) as f:
+        rare = [(w, s) for w, s in json.load(f) if w not in ids and sound_of(w)]
+    sounds = np.array([sound_hash(sound_of(w)) for w, _ in rare], np.uint32)
     np.savez_compressed(
         OUT,
-        vocab_utf8=np.frombuffer("\n".join(w for w, _, _ in uni[:start]).encode(), np.uint8),
+        vocab_utf8=np.frombuffer("\n".join(vocab).encode(), np.uint8),
         chance=np.array([round(2.0 ** (30 - k / 8)) for k in range(256)], np.int64),
         backoff=np.array([round(2.0 ** (16 - (k - 64) / 8)) for k in range(256)], np.int64),
-        uni_q=q([p for _, p, _ in uni[:start]]),
-        uni_b=bq([b for _, _, b in uni]),
-        bi_n=np.bincount(two[:, 0], minlength=start + 1).astype(np.uint16),
-        bi_word=two[:, 1].astype(np.uint16),
-        bi_q=q(p2),
-        bi_b=bq(b2),
-        tri_n=np.bincount(at[ok], minlength=len(two)).astype(np.uint16),
-        tri_word=three[ok, 2].astype(np.uint16),
-        tri_q=q(np.asarray(p3)[ok]),
+        rare_utf8=np.frombuffer("\n".join(w for w, _ in rare).encode(), np.uint8),
+        rare_q=q(np.log10([s for _, s in rare])),
+        rare_sound=np.stack([sounds & 255, sounds >> 8 & 255, sounds >> 16], 1).astype(np.uint8),
+        **out,
     )
-    print(start, "words,", len(two), "pairs,", int(ok.sum()), "triples,", os.path.getsize(OUT), "bytes")
+    print(start, "words,", len(rare), "rarer ones,", os.path.getsize(OUT), "bytes")
 
 
 if __name__ == "__main__":
     step, where, *rest = sys.argv[1:]
-    text(where, rest) if step == "text" else {"words": words, "pack": pack}[step](where)
+    text(where, rest) if step == "text" else {"words": words, "lines": lines, "pack": pack}[step](where)

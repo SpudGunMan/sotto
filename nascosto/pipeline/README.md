@@ -75,8 +75,18 @@ With the neural voice. With C6's own, M3 fails on STOI (0.64) and M4 on gain (0.
   one block.
 - M4's gain is read where each curve crosses 15%. C6's own voice lies flat along that line, so one word moved its crossing by decibels. The neural voice
   crosses it steeply, near 1 dB.
-- M4's fading half is read from one set of noise. With C6's own voice, three more sets gave 16%, 20% and 33% where the gate's gave 15%, because some sets
-  lose more messages. The neural voice hasn't been measured on those.
+- **M4 holds on more noise.** The gate reads one set. With three more, the mean of all four is a gain of 6.1 dB, and 16% in fading at 3 dB. The sets differ
+  there: 9%, 10%, 15% and 31%, as 0, 0, 1 and 2 of 8 messages were lost.
+
+Word errors over all four sets, percent, and over the three new ones with the voice compressed before marking (at the same mean power):
+
+| | 0 dB | 3 | 6 | 9 | fading, 3 dB | fading, 6 dB |
+|---|---|---|---|---|---|---|
+| plain SSB | 48 | 25 | 17 | 12 | 48 | 34 |
+| all real | 18 | 7 | 8 | 6 | 16 | 11 |
+| **all real, compressed** | 10 | 9 | 8 | 7 | 12 | 8 |
+
+With compression all 144 messages arrived whole. No wrong packet in either.
 
 ## Word errors, one real part at a time
 
@@ -191,12 +201,20 @@ Nothing lost, a third set of recordings, by C6's estimate of the voice's level o
 
 ## What to do next
 
-1. **A better reading of M4.** Eight clips and one recording a point leave 5 to 10 points to chance. Several sets of noise would settle it.
+1. **On the air.** Everything here is simulated.
 2. **Fades longer than the message.** Nothing the receiver does can bring back what never arrived. The message would have to go on after the voice, or be
    sent again.
 3. **Below -3 dB** the message would have to be a third of its size, or be sent for longer than the voice lasts.
-4. **Smaller messages still.** The words are about 85% of a message, at 9.3 bits each. Measured on the test sentences: a small language model in place of the
-   trigram makes them 14% (SmolLM2-135M) to 19% (SmolLM2-360M) smaller. It takes hundreds of MB and exactly the same arithmetic at both ends. Letting the
+4. **Smaller messages still.** Since the tables above were measured, two word tables and a list of rare words have made messages 6% smaller
+   (`c1_phoneme/README.md`). Whole messages of 32, four sets of noise, compression off, the old messages and the new ones in the same noise:
+
+   | | -5 dB | -3 dB | fading, 0 dB |
+   |---|---|---|---|
+   | before | 3 | 26 | 22 |
+   | **now** | 10 | 24 | 22 |
+
+   So it helps at the edge, and elsewhere no difference shows. Word tables of 40 MB would save about 4% more. A small language model would make the words 14%
+   (SmolLM2-135M) to 19% (SmolLM2-360M) smaller than the first table did; it takes hundreds of MB and exactly the same arithmetic at both ends. Letting the
    receiver's own recognizer guess first saves nothing at 0 dB and below.
 
 ## How it is joined
