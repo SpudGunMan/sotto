@@ -1,7 +1,7 @@
 # Nascosto Studio (nascosto/studio/, README.md there): the desktop app's core, its codecs and its
 # PySide6 window, offscreen. Python only (numpy, scipy, soundfile, PySide6) plus Hamlib's rigctld
 # for a push-to-talk check against the dummy rig; nothing here builds the codec. It runs when the
-# app changes, or what it calls: the pipeline's transmit/receive, the contracts and C4's channel
+# app changes, or what it calls: the pipeline's transmit/receive, the neural voice, the contracts and C4's channel
 # (the loopback), and what its tests read: SottoTTS's symbol table and the corpus clips.
 # nascosto.yml leaves nascosto/studio/ out. One path per line.
 name: Nascosto Studio
@@ -11,6 +11,7 @@ on:
     paths:
       - 'nascosto/studio/**'
       - 'nascosto/pipeline/**'
+      - 'nascosto/c6_neural/*.py'
       - 'nascosto/contracts/**'
       - 'nascosto/c4_channel/**'
       - 'tts/**'
@@ -20,6 +21,7 @@ on:
     paths:
       - 'nascosto/studio/**'
       - 'nascosto/pipeline/**'
+      - 'nascosto/c6_neural/*.py'
       - 'nascosto/contracts/**'
       - 'nascosto/c4_channel/**'
       - 'tts/**'

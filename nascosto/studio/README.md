@@ -23,7 +23,7 @@ Run it from the repository root (it needs `tts/` for SottoTTS's symbol table).
 | Send | `Send` keys the radio (with rigctld), waits the lead-in, plays the marked audio to the transmitter device, waits the tail and unkeys. Escape or `Stop sending` cuts it short. |
 | Receive | `Receive` records the receiver device until you click it again. With "Record the receiver while sending" (Audio tab) every Send records the receiver too, and fills in where the message starts. |
 | Simulate | `Simulate channel ▸` puts the marked audio through C4's HF channel (Channel tab) straight into Received, with no audio devices. |
-| Decode | `Decode ▸` (Ctrl+D) reads the received audio and rebuilds the voice. The button fills from left to right as it goes: an estimate from the take's length and how long the last decode took on this computer, so it slows near the end when a take needs longer. Click it (or Ctrl+D) while it's decoding to cancel; it asks first, and keeps decoding until you say so. It gives two takes. **4a** is the synthesizer by itself: the voice rebuilt from the hidden words, with none of the received audio mixed in. **4b** is the boosted result: what the pipeline judges best to listen to. On a weak signal that is the synthesizer's voice, so 4a and 4b sound nearly the same; on a strong one, or when part of the message is missing, it is the received audio as it came. The two are never mixed at once, because that is harder to understand than either alone. The line under 4b says which it is. The words that arrived show under 4b: `·` between packets, `…` for a lost one, `/phones/` for a word that was spelled out. |
+| Decode | `Decode ▸` (Ctrl+D) reads the received audio and rebuilds the voice. The button fills from left to right as it goes: an estimate from the take's length and how long the last decode took on this computer, so it slows near the end when a take needs longer. Click it (or Ctrl+D) while it's decoding to cancel; it asks first, and keeps decoding until you say so. It gives two takes. **4a** is the synthetic voice by itself. **4b** is the boosted result: what the pipeline judges best to listen to. With the neural voice (see below) that is the neural voice whenever the whole message arrived, on strong signals too, so 4a and 4b are the same. With C6's own synthesizer, 4b is its voice on a weak signal and the received audio on a strong one. When part of the message is missing, 4b is always the received audio as it came. The two are never mixed at once, because that is harder to understand than either alone. The line under 4b says which it is. The words that arrived show under 4b: `·` between packets, `…` for a lost one, `/phones/` for a word that was spelled out. |
 
 "Message starts at" next to Receive is where the sender's take begins in the received audio. The
 receiver only knows the sender's clock to within 2.05 s, so set it to within a second when you load
@@ -46,6 +46,15 @@ Phonemes come from one of:
 - **Typed words**: type what you said in the box beside Encode (Encode asks for it if it's empty). The words are spread over the speech in the take by SottoTTS's expected word lengths, and C6's aligner lines them up on receive. No model needed.
 - **C1's recognizer**: hears the words itself, so nothing is typed. Press `Get the recognizer` beside Encode once: it downloads the word model from [sotto's release](https://github.com/baitisj/sotto/releases/tag/nascosto-words-1) (132 MB, NVIDIA's, CC BY 4.0, checked against pinned SHA-256s) and, if this Python lacks it, `sherpa-onnx` (needs pip), then switches to it. If you got the earlier ZIPA model this way, the button says `Get the better recognizer`. Everything goes under `~/.local/share/nascosto-studio/`; delete that folder's `models/` and `python-3.x/` to undo it. A model you already have works too: point the Codec tab at its folder. Words it isn't sure of go out spelled as phones. The model stays loaded between takes.
 - **Test pattern** (stand-in only): known bytes, so Decode can count how many blocks came back right.
+
+## The neural voice
+
+Press `Get the voice` beside step 4a once. It downloads the [neural voice](../c6_neural/README.md) from
+[sotto's release](https://github.com/baitisj/sotto/releases/tag/nascosto-voice-1) (105 MB, checked against pinned
+SHA-256s) and, if this Python lacks it, `onnxruntime` (needs pip), into `~/.local/share/nascosto-studio/`. From then on
+Decode speaks with it: it makes the voice from the received audio and the hidden words together, so it sounds like the
+talker. Untick "Decode with the neural voice" in the Codec tab to compare with C6's own synthesizer. If you have the
+files already, set `NASCOSTO_VOICE` to their folder.
 
 Decoding takes about 1.3 s of CPU a second of audio and runs in the background.
 
@@ -104,6 +113,7 @@ or a virtual environment with `pip install -r nascosto/studio/requirements.txt`.
 | `codec.py` | `PipelineCodec`, `StandInCodec`, `PassthroughCodec` |
 | `audio/` | `pipewire.py`, `loopback.py`, `sounddev.py` behind one interface (`base.py`), all 16 kHz mono float32 |
 | `recognizer.py` | Downloads C1's recognizer |
+| `voice.py` | Downloads the neural voice |
 | `ptt.py` | `NullPtt`, `RigctlNetPtt` and the band guard |
 | `config.py`, `take.py` | Settings and takes |
 | `gui/` | The PySide6 window, waveform view and the button that fills |

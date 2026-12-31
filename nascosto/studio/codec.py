@@ -19,7 +19,7 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
-from . import SAMPLE_RATE_HZ
+from . import SAMPLE_RATE_HZ, voice as V
 from .recognizer import use_packages
 
 SLOT = 512
@@ -108,7 +108,7 @@ class PipelineCodec:
     name = "pipeline"
 
     def __init__(self, phonemes: str = "text", text: str = "", c1_model_dir: str = "",
-                 carriers: str = "both", prep: bool = True):
+                 carriers: str = "both", prep: bool = True, voice_dir: str | None = None):
         if not pipeline_available():
             raise CodecError("nascosto.pipeline has no transmit/receive yet")
         if phonemes not in ("text", "c1"):
@@ -121,6 +121,15 @@ class PipelineCodec:
         self.cfg = cfg_cls(carriers=carriers, **kw) if cfg_cls is not None else None
         self.words_codec = self.cfg.codec() if self.cfg is not None else None
         self._frontend = None
+        self.voice_dir, self._voice = voice_dir, None       # the neural voice; None: C6's own synthesizer
+
+    def voice(self, progress: Progress = None):
+        if self._voice is None and self.voice_dir:
+            from nascosto.c6_neural import NeuralVoice
+            use_packages()
+            _say(progress, "loading the neural voice")
+            self._voice = NeuralVoice(self.voice_dir)
+        return self._voice
 
     def frontend(self, progress: Progress = None):
         if self._frontend is None:
@@ -164,8 +173,11 @@ class PipelineCodec:
 
     def decode(self, audio: np.ndarray, progress: Progress = None, starts_at_s: float = 0.0, **_) -> DecodeResult:
         t0 = time.monotonic()
-        _say(progress, "pipeline: reading and rebuilding (about 1.3 s of work per second of audio)")
         kw: dict[str, Any] = {"starts_at_s": float(starts_at_s), "synth": True}
+        voice = self.voice(progress)
+        if voice is not None:
+            kw["voice"] = voice
+        _say(progress, "pipeline: reading and rebuilding (about 1.3 s of work per second of audio)")
         if self.cfg is not None:
             kw["cfg"] = self.cfg
         r = self.p.receive(np.asarray(audio, np.float32), SAMPLE_RATE_HZ, **kw)
@@ -173,7 +185,7 @@ class PipelineCodec:
         events = list(_get(r, "events", []) or [])
         blocks = list(_get(r, "blocks", []) or [])
         info = dict(_get(r, "info", {}) or {})
-        info.update(codec=self.name, decode_s=round(time.monotonic() - t0, 2))
+        info.update(codec=self.name, voice="neural" if voice is not None else "synthesizer", decode_s=round(time.monotonic() - t0, 2))
         words = ""
         if self.words_codec is not None:
             good = sorted((b for b in blocks if getattr(b, "crc_ok", True)), key=lambda b: b.start_slot)
@@ -420,7 +432,8 @@ def make_codec(cs) -> Any:
     if kind == "auto":
         kind = "pipeline" if pipeline_available() and cs.phonemes != "pattern" else "standin"
     if kind == "pipeline":
-        return PipelineCodec(cs.phonemes, cs.text, cs.c1_model_dir, prep=cs.prep)
+        return PipelineCodec(cs.phonemes, cs.text, cs.c1_model_dir, prep=cs.prep,
+                             voice_dir=V.voice_dir() if cs.neural and V.ready() else None)
     if kind == "standin":
         return StandInCodec(cs.phonemes, cs.text, cs.c1_model_dir, cs.synth)
     if kind == "passthrough":
