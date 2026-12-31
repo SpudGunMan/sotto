@@ -205,8 +205,16 @@ Nothing lost, a third set of recordings, by C6's estimate of the voice's level o
 2. **Fades longer than the message.** Nothing the receiver does can bring back what never arrived. The message would have to go on after the voice, or be
    sent again.
 3. **Below -3 dB** the message would have to be a third of its size, or be sent for longer than the voice lasts.
-4. **Smaller messages still.** The words are about 85% of a message, at 9.3 bits each. Measured on the test sentences: a small language model in place of the
-   trigram makes them 14% (SmolLM2-135M) to 19% (SmolLM2-360M) smaller. It takes hundreds of MB and exactly the same arithmetic at both ends. Letting the
+4. **Smaller messages still.** Since the tables above were measured, two word tables and a list of rare words have made messages 6% smaller
+   (`c1_phoneme/README.md`). Whole messages of 32, four sets of noise, compression off, the old messages and the new ones in the same noise:
+
+   | | -5 dB | -3 dB | fading, 0 dB |
+   |---|---|---|---|
+   | before | 3 | 26 | 22 |
+   | **now** | 10 | 24 | 22 |
+
+   So it helps at the edge, and elsewhere no difference shows. Word tables of 40 MB would save about 4% more. A small language model would make the words 14%
+   (SmolLM2-135M) to 19% (SmolLM2-360M) smaller than the first table did; it takes hundreds of MB and exactly the same arithmetic at both ends. Letting the
    receiver's own recognizer guess first saves nothing at 0 dB and below.
 
 ## How it is joined

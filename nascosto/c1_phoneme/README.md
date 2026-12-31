@@ -169,20 +169,35 @@ python nascosto/c1_phoneme/tools/measure_classes.py TIMIT GUTENBERG --words DIR
 
 ### The word predictor
 
-`word_tables.npz` (1.7 MB) is what WordCodec packs words with: the chance of each of 65,000 words after the two before it, a
-KenLM trigram model turned into whole numbers. It takes 8.6 bits a word on books and 8.0 on speech it hasn't seen, 9.6 on the test clips.
-[tools/train_word_tables.py](tools/train_word_tables.py) made it and says how, from two parts of the [Common Pile](https://huggingface.co/common-pile):
-- 127 million words of [Project Gutenberg](https://huggingface.co/datasets/common-pile/project_gutenberg) books, in the public domain
-- 99 million words of [talks and videos](https://huggingface.co/datasets/common-pile/youtube) whose makers put them under CC BY
+`word_tables.npz` (8 MB) is what WordCodec packs words with. It is all whole numbers, so both ends agree on any computer:
+- **Two tables**, the chance of each of 65,000 words after the two before it: one as books have it, one as talks do (KenLM trigram models). The coder starts
+  halfway between them and leans on whichever foresees the message better, word by word. The receiver does the same, so nothing has to be sent for it.
+- **150,000 rarer words,** mostly names. One costs about 23 bits, where its phonemes take about 48. It is found by its sound, and the receiver can then say it as the
+  word it is. They cover somewhat more than half of the words that the tables don't have.
+
+[tools/train_word_tables.py](tools/train_word_tables.py) made it and says how, from ten parts of the [Common Pile](https://huggingface.co/common-pile):
+- 610 million words of [Project Gutenberg](https://huggingface.co/datasets/common-pile/project_gutenberg) books, in the public domain
+- 495 million words of [talks and videos](https://huggingface.co/datasets/common-pile/youtube) whose makers put them under CC BY
 - made-up amateur radio exchanges
 
-Any book or video that quotes a test clip was left out whole. Both ends need the same table: messages packed with another one can't be read.
+Any book or video that quotes a test clip was left out whole. **Both ends need the same file:** messages packed with another one can't be read, and that includes
+messages from before 2026-12-31.
 
-| Predictor | Bits a word, test clips | Size (estimated but for the first) |
+Whole messages, times and all:
+
+| | the 8 test clips | books it hasn't seen, bits a word | talks it hasn't seen |
+|---|---|---|---|
+| one table, no rare words (before) | 387 bytes | 9.5 | 9.0 |
+| **now** | 365 bytes, 6% less | 9.0 | 8.4 |
+
+For the words alone, trigram bits a word on the test clips, estimated with KenLM where not built:
+
+| Predictor | Bits a word | Size |
 |---|---|---|
-| two words back, rare runs dropped: this one | 9.6 | 1.7 MB |
-| two words back, 5 times the runs | 9.1 | about 9 MB |
-| three words back, 19 times the runs | 9.0 | about 30 MB |
-| SmolLM2-135M, a neural model, as it comes | 8.2 | 135 MB at 8 bits a weight |
+| one table (before) | 9.3 | 1.7 MB |
+| two tables: this one | 9.0 | 7 MB |
+| two tables, one more word back, rarer runs kept | 8.6 | about 40 MB |
+
+A memory of the words already said in the message saved under half a percent, and was left out.
 
 `pack` and `unpack` need only NumPy.
