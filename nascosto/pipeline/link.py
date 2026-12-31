@@ -111,13 +111,17 @@ class PipelineConfig:
         if self.one_stream and not (self.whole_only and self.interleaved):
             raise ValueError("one_stream needs whole_only and interleaved: a piece of a stream says nothing by itself")
 
-    def codec(self) -> WordCodec:
-        return WordCodec(packet_bytes=None if self.one_stream else self.packet_bytes, anchor_interval_ms=self.anchor_interval_ms)
+    def codec(self, lm=None) -> WordCodec:
+        return WordCodec(
+            packet_bytes=None if self.one_stream else self.packet_bytes,
+            anchor_interval_ms=self.anchor_interval_ms,
+            lm=lm,
+        )
 
-    def packets(self, events: Sequence[PhonemeEvent]) -> list[bytes]:
+    def packets(self, events: Sequence[PhonemeEvent], lm=None) -> list[bytes]:
         if not self.one_stream:
-            return self.codec().packets(events)
-        return cut(self.codec().pack(events), self.interleaved_fec().cfg)
+            return self.codec(lm=lm).packets(events)
+        return cut(self.codec(lm=lm).pack(events), self.interleaved_fec().cfg)
 
     def fec(self, budget: float = 1.0) -> HissFec:
         return HissFec(HissConfig(
@@ -186,10 +190,11 @@ def fit_budget(weights: np.ndarray, spans: Sequence[int], n_blocks: int, steps: 
 class Transmitter:
     """frontend: anything with extract(pcm, sr) -> PhonemeEvent[], such as C1's SpeechFrontend."""
 
-    def __init__(self, frontend=None, cfg: PipelineConfig | None = None):
+    def __init__(self, frontend=None, cfg: PipelineConfig | None = None, lm=None):
         self.cfg = cfg or PipelineConfig()
         self.frontend = frontend
-        self.codec = self.cfg.codec()
+        self.lm = lm
+        self.codec = self.cfg.codec(lm=lm)
 
     def send(self, pcm: np.ndarray, events: Sequence[PhonemeEvent] | None = None,
              packets: Sequence[bytes] | None = None) -> Sent:
@@ -201,7 +206,7 @@ class Transmitter:
                 raise ValueError("no frontend: give events or packets")
             events = self.frontend.extract(pcm.astype(np.float32), SAMPLE_RATE_HZ)
         events = list(events or [])
-        packets = cfg.packets(events) if packets is None else list(packets)
+        packets = cfg.packets(events, lm=self.lm) if packets is None else list(packets)
 
         lifted = TrebleLift().push(pcm)
         if cfg.prep is not None:
@@ -311,14 +316,16 @@ class Received:
 
 class Receiver:
     def __init__(self, cfg: PipelineConfig | None = None, c6: C6Config | None = None, starts_at_s: float = 0.0,
-                 voice: NeuralVoice | None = None):
+                 voice: NeuralVoice | None = None, lm=None):
         """starts_at_s: about where in the audio the message starts. C5 finds the place itself, but only to
         within a multiple of 2.05 s, so this has to be right to 1 s.
-        voice: speaks in place of C6's own synthesizer, much better. Its networks are a download, so C6 is the default."""
+        voice: speaks in place of C6's own synthesizer, much better. Its networks are a download, so C6 is the default.
+        lm: c1_phoneme.NeuralWordLM(folder); shrinks the hidden words when both ends use it."""
         self.cfg = cfg or PipelineConfig()
         self.starts_at_s = starts_at_s
         self.voice = voice
-        self.codec = self.cfg.codec()
+        self.lm = lm
+        self.codec = self.cfg.codec(lm=lm)
         self.fec = self.cfg.interleaved_fec() if self.cfg.interleaved else self.cfg.fec()
         self.c6 = replace(c6 or C6Config(), rx_align="off")     # timed_events has done it
 

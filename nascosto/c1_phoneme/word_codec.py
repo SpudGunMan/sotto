@@ -345,6 +345,7 @@ class WordCodec:
         anchor_interval_ms: int | None = 650,
         anchor_grid_ms: int = 30,
         espeak: bool = True,
+        lm=None,
     ):
         if packet_bytes is not None and packet_bytes < 8:
             raise ValueError("WordCodec packets need at least 8 bytes")
@@ -354,6 +355,7 @@ class WordCodec:
         self.anchor_interval_ms = anchor_interval_ms
         self.anchor_grid_ms = anchor_grid_ms
         self.espeak = espeak
+        self.lm = lm
         self._wt = word_tables()
         self._pt = phoneme_tables()
 
@@ -440,10 +442,17 @@ class WordCodec:
         return -1, self._wt.start if self.packet_bytes is None else -1
 
     # -------------------------------------------------------------- unit preparation
-    def _prepare_units(self, words: Sequence[TimedWord]) -> list[tuple[int, tuple[int, ...], int, int]]:
-        """TimedWord[] -> [(wid_or_-1, esc_ph_ids, start_ms, end_ms)]."""
+    def _prepare_units(self, words: Sequence[TimedWord]) -> list[tuple[int | str, tuple[int, ...], int, int]]:
+        """TimedWord[] -> [(wid_or_-1, esc_ph_ids, start_ms, end_ms)], or [(text, (), start_ms, end_ms)] for lm."""
+        if self.lm is not None:
+            lm_units: list[tuple[int | str, tuple[int, ...], int, int]] = []
+            for tw in words:
+                text = re.sub(r"[^a-z']+", "", tw.text.strip().lower()).strip("'")
+                if text:
+                    lm_units.append((text, (), tw.start_ms, tw.end_ms))
+            return lm_units
         wt = self._wt
-        units: list[tuple[int, tuple[int, ...], int, int]] = []
+        units: list[tuple[int | str, tuple[int, ...], int, int]] = []
         for tw in words:
             text = tw.text.strip().lower()
             if not text:
@@ -469,8 +478,59 @@ class WordCodec:
         return -m if neg else m
 
     # -------------------------------------------------------------- core stream/packet write & read
-    def _write_units(self, units: Sequence[tuple[int, tuple[int, ...], int, int]],
+    def _write_units_lm(self, units: Sequence[tuple[int | str, tuple[int, ...], int, int]],
+                        end_ms: int) -> list[int]:
+        io = _Out()
+        g = self.anchor_grid_ms
+        io.pick(*_VALID)
+        first_ms = units[0][2] if units else 0
+        first_grid = (first_ms + g // 2) // g
+        if self.packet_bytes is not None:
+            wrap = _WRAP_MS // g
+            io.bits((wrap - 1).bit_length(), first_grid % wrap)
+        else:
+            _golomb(io, first_grid, 0)
+
+        words = [str(u[0]) for u in units]
+        self.lm.encode_text(io, " ".join(words))
+
+        if self.packet_bytes is None:
+            cum_exp_ms = sum(_expected_word_ms(_spell_fallback(w)) for w in words)
+            pred_end = first_grid * g + cum_exp_ms
+            delta_end = int(round((end_ms - pred_end) / g))
+            self._code_anchor_delta(io, delta_end)
+        return io.c.finish()
+
+    def _read_units_lm(self, data: bytes):
+        io = _In(data)
+        g = self.anchor_grid_ms
+        if io.c.target() < _VALID[0]:
+            raise CorruptPayload("no packet here")
+        io.pick(*_VALID)
+
+        if self.packet_bytes is not None:
+            wrap = _WRAP_MS // g
+            first_grid = io.bits((wrap - 1).bit_length()) % wrap
+        else:
+            first_grid = _golomb(io, None, 0)
+
+        text = self.lm.decode_text(io)
+        words = [[w, None, None] for w in text.split() if w]
+
+        end_rel = None
+        if self.packet_bytes is None:
+            cum_exp_ms = sum(_expected_word_ms(_spell_fallback(w[0])) for w in words)
+            delta_end = self._code_anchor_delta(io)
+            end_rel = max(20, cum_exp_ms + delta_end * g)
+
+        if io.c.overrun:
+            raise CorruptPayload("payload overrun")
+        return first_grid, end_rel, words
+
+    def _write_units(self, units: Sequence[tuple[int | str, tuple[int, ...], int, int]],
                      end_ms: int) -> list[int]:
+        if self.lm is not None:
+            return self._write_units_lm(units, end_ms)
         io = _Out()
         g = self.anchor_grid_ms
         wt = self._wt
@@ -541,6 +601,8 @@ class WordCodec:
         return io.c.finish()
 
     def _read_units(self, data: bytes):
+        if self.lm is not None:
+            return self._read_units_lm(data)
         io = _In(data)
         g = self.anchor_grid_ms
         wt = self._wt
