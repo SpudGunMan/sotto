@@ -52,6 +52,7 @@ class DecodeResult:
     words: str = ""
     phonemes: str = ""
     info: dict[str, Any] = field(default_factory=dict)
+    synth: np.ndarray | None = None      # the synthesizer by itself, never the received audio
 
 
 def _say(progress: Progress, msg: str) -> None:
@@ -163,7 +164,7 @@ class PipelineCodec:
     def decode(self, audio: np.ndarray, progress: Progress = None, starts_at_s: float = 0.0, **_) -> DecodeResult:
         t0 = time.monotonic()
         _say(progress, "pipeline: reading and rebuilding (about 1.3 s of work per second of audio)")
-        kw: dict[str, Any] = {"starts_at_s": float(starts_at_s)}
+        kw: dict[str, Any] = {"starts_at_s": float(starts_at_s), "synth": True}
         if self.cfg is not None:
             kw["cfg"] = self.cfg
         r = self.p.receive(np.asarray(audio, np.float32), SAMPLE_RATE_HZ, **kw)
@@ -180,7 +181,7 @@ class PipelineCodec:
                 parts = [b"".join(parts) if parts and info.get("whole") else None]
             words = packet_words(self.words_codec, parts)
         return DecodeResult(None if boosted is None else np.asarray(boosted, np.float32), blocks, events,
-                            words, phoneme_string(events), info)
+                            words, phoneme_string(events), info, _get(r, "synth"))
 
 
 # ---------------------------------------------------------------- stand-in
@@ -328,14 +329,17 @@ class StandInCodec:
             except Exception as e:
                 info["unpack_error"] = f"{type(e).__name__}: {e}"
             words = self.packet_words(packets)
-        boosted = None
+        boosted = alone = None
         if self.synth:
             _say(progress, "C6: rebuilding the voice")
             from nascosto.c6_synth import HybridSynth
             ok = [p is not None for p in packets]
-            boosted = np.asarray(HybridSynth().reconstruct(events, cues, x, SAMPLE_RATE_HZ, ok), np.float32)
+            c6 = HybridSynth()
+            boosted = np.asarray(c6.reconstruct(events, cues, x, SAMPLE_RATE_HZ, ok), np.float32)
+            if events:
+                alone = np.asarray(c6.last["syn"], np.float32)
         info["decode_s"] = round(time.monotonic() - t0, 2)
-        return DecodeResult(boosted, blocks, events, words, phoneme_string(events), info)
+        return DecodeResult(boosted, blocks, events, words, phoneme_string(events), info, alone)
 
 
 def text_timed_words(text: str, pcm: np.ndarray):

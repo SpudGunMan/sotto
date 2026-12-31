@@ -13,7 +13,7 @@ from .. import SAMPLE_RATE_HZ
 from ..take import envelope
 
 SLOT_S = 512 / SAMPLE_RATE_HZ
-HEIGHT = 48                                 # pixels: four of these are on screen at once
+HEIGHT = 48                                 # pixels: five of these are on screen at once
 
 
 class WaveformView(QWidget):

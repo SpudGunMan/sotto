@@ -297,6 +297,7 @@ class Received:
     events: list[PhonemeEvent]
     heard: Heard
     spoken: bool = True                 # pcm has the synthetic voice; if not, it is the audio as it was heard
+    synth: np.ndarray | None = None     # the synthetic voice by itself, when there was a message to say
 
 
 class Receiver:
@@ -344,11 +345,11 @@ class Receiver:
         return round(first * 1000 / SAMPLE_RATE_HZ)
 
     def speak(self, heard: Heard, runs: Sequence[Run] | None = None,
-              events: Sequence[PhonemeEvent] | None = None) -> Received:
+              events: Sequence[PhonemeEvent] | None = None, synth: bool = False) -> Received:
         """runs, or events that are already timed, stand in for what C2 decoded: how the bench tells one part's
         losses from another's.
         Without them, and with whole_only, a message with a piece missing leaves the audio as it was heard. So does a
-        strong signal, but then the events are there to show."""
+        strong signal, but then the events are there to show, and synth asks for the voice to be made anyway."""
         whole_only = self.cfg.whole_only and self.cfg.interleaved
         if events is None and runs is None and whole_only and not heard.whole:
             return Received(np.asarray(heard.pcm, np.float32), [], heard, False)
@@ -359,10 +360,18 @@ class Receiver:
         c6 = self.c6
         if whole_only and events and self.cfg.plain_above_db is not None:
             if self._level(heard, events) >= self.cfg.plain_above_db:
-                return Received(np.asarray(heard.pcm, np.float32), list(events), heard, False)
+                alone = self._voice(self.c6, events, heard)[1] if synth else None
+                return Received(np.asarray(heard.pcm, np.float32), list(events), heard, False, alone)
             c6 = replace(c6, analog_snr_mid=np.inf, analog_snr_hi=np.inf)       # the synthetic voice to the end
-        pcm = HybridSynth(c6).reconstruct(events, heard.cues, heard.pcm)
-        return Received(pcm, list(events), heard)
+        pcm, alone = self._voice(c6, events, heard)
+        return Received(pcm, list(events), heard, True, alone if events else None)
+
+    @staticmethod
+    def _voice(c6: C6Config, events: Sequence[PhonemeEvent], heard: Heard) -> tuple[np.ndarray, np.ndarray]:
+        """What C6 makes of it, and its synthesizer's part by itself."""
+        s = HybridSynth(c6)
+        pcm = s.reconstruct(events, heard.cues, heard.pcm)
+        return pcm, np.asarray(s.last["syn"], np.float32)
 
     def _level(self, heard: Heard, events: Sequence[PhonemeEvent]) -> float:
         """The voice's level over the noise, dB, while the message is spoken."""
@@ -370,5 +379,5 @@ class Receiver:
         said = lt[max(0, events[0].start_ms // 10):(events[-1].start_ms + events[-1].dur_ms) // 10 + 1]
         return float(np.median(said if len(said) else lt))
 
-    def receive(self, pcm: np.ndarray) -> Received:
-        return self.speak(self.listen(pcm))
+    def receive(self, pcm: np.ndarray, synth: bool = False) -> Received:
+        return self.speak(self.listen(pcm), synth=synth)

@@ -1,10 +1,10 @@
 """The studio's workflow without any window: record, encode, send, receive, decode.
 SPDX-License-Identifier: MIT
 
-Four takes move through it:
+Five takes move through it:
 
     recorded  --encode-->  marked  --send (PTT + play)-->  the air
-    the air   --receive-->  received  --decode-->  boosted
+    the air   --receive-->  received  --decode-->  synth (the synthesizer alone) and boosted
 
 Methods that take time (encode, decode, send) block; the window runs them in worker threads. log()
 messages go to on_log. Every transmission is appended to txlog.csv in the data folder (UTC time,
@@ -33,6 +33,7 @@ TAKES = (
     "recorded",
     "marked",
     "received",
+    "synth",
     "boosted",
 )
 
@@ -167,6 +168,7 @@ class Session:
             self.takes["marked"] = None
             self.last_encode = None
         if key == "received":
+            self.takes["synth"] = None
             self.takes["boosted"] = None
             self.last_decode = None
 
@@ -189,6 +191,7 @@ class Session:
             raise CodecError("receive or load a take first")
         r = self.codec.decode(rx.pcm, progress, starts_at_s=self.rx_starts_at_s)
         self.last_decode = r
+        self.takes["synth"] = None if r.synth is None else Take(r.synth, "synth", dict(r.info))
         if r.boosted is not None:
             self.takes["boosted"] = Take(r.boosted, "boosted", dict(r.info))
         self.log(summarize(r.info))
