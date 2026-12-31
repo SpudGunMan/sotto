@@ -229,5 +229,6 @@ Same API, same delay, the same structure as the float port:
 ## Open
 
 - **Fixed-point port** on the C55x: the C is integer-only and 40-bit safe, but untimed there.
-- **v3.9's hiss ceiling** (unmerged branch, `docs/hiss-ceiling.md`) rides the same side-channel
-  bit, so it should stack on this unchanged once v3.9 merges.
+- **The hiss ceiling** (a parked, unmerged branch, `docs/hiss-ceiling.md` there) rides the same
+  side-channel bit, so it should stack on this unchanged if it merges. That branch called itself
+  v3.9; on main, v3.9 is the pitch fold encoder (see `CHANGELOG.md`).

@@ -95,6 +95,20 @@
 #define SOTTO_FOLD 0
 #endif
 #endif
+/* -DSOTTO_SHAPE_SEARCH=0: no shape search in the encoder at all, as if no_shape were always
+   set (sotto_enc_set_no_shape): for a build whose own coder quantizes the shapes (sotto 1200,
+   the slim coder), so neither the search nor its codebook energies are linked */
+#ifndef SOTTO_SHAPE_SEARCH
+#define SOTTO_SHAPE_SEARCH 1
+#endif
+/* -DSOTTO_SQUISH=mask, "sotto squish": cheaper analysis for small cores, which changes the
+   bits (default 0, none): 1 the NLP pitch search every other 10 ms block (the other keeps the
+   last bin; the filter runs every block); 2 frames t - 1 and t + 1 give the tracker their own
+   estimate only, not twice and half of it; 4 (with 1) also searches a skipped block whose
+   level jumps by SQUISH_WAKE block-shift steps (an onset; off by default, a small pitch gain) */
+#ifndef SOTTO_SQUISH
+#define SOTTO_SQUISH 0
+#endif
 #define FOLD_MAXRUN 12
 #define NCAND 10
 #define NST (NCAND + 1)
@@ -267,9 +281,15 @@ static int spectrum_fft(struct sotto_enc *e, const int16_t *buf) {
       while ((mx << (1 - s)) < ((uint32_t)1 << 23)) s--;
   }
   /* Codec 2 centres the window on the time origin: samples 160..298 at 0.., 21..159 at the end */
-  for (i = 0; i < 278; i++) {
-    int n = 21 + i;                                           /* buffer index */
-    re[n >= 160 ? n - 160 : 512 - 160 + n] = s > 0 ? fx_rshr32(x[i], s) : (int32_t)((uint32_t)x[i] << -s);
+  {                                                           /* buffer index n = 21 + i: n < 160 at i < 139 */
+    int32_t *lo = re + 512 - 160 + 21;                     /* n >= 160 goes to re[i - 139] */
+    if (s > 0) {
+      for (i = 0; i < 139; i++) lo[i] = fx_rshr32(x[i], s);
+      for (; i < 278; i++) re[i - 139] = fx_rshr32(x[i], s);
+    } else {
+      for (i = 0; i < 139; i++) lo[i] = (int32_t)((uint32_t)x[i] << -s);
+      for (; i < 278; i++) re[i - 139] = (int32_t)((uint32_t)x[i] << -s);
+    }
   }
   FX_PROF(15, 1);
   fx_rfft_pack(re, im, 256);                                  /* real input: a 256-point FFT */
@@ -302,9 +322,11 @@ static void spectrum_keep(struct sotto_enc *e, const int32_t *re, const int32_t 
     if (s2 == 0)
       while (s2 > -15 && (m2 << (1 - s2)) <= 32767) s2--;
   }
-  fx_bins_to16(re, im, sw, NB, s2);
   while ((m2 >> t16) >= ((uint32_t)1 << 16) - 1) t16++;    /* rounding may add one */
+  while ((m2 >> t) >= ((uint32_t)1 << 19) - 1) t++;        /* rounding may add one */
   memset(q, 0, sizeof e->swq[0]);
+#if defined(__TMS320C55X__) && !defined(FX_BINS_C)
+  fx_bins_to16(re, im, sw, NB, s2);                         /* c55x/bins.asm */
   for (i = 0; i < 2 * NB; i++) {
     int32_t x = i & 1 ? im[i >> 1] : re[i >> 1], v = t16 ? fx_rshr32(x, t16) : x, d = v - sw_base(sw[i], t16, s2);
     unsigned code = d >= -1 && d <= 1 ? (unsigned)(d + 1) : 3u;
@@ -313,11 +335,30 @@ static void spectrum_keep(struct sotto_enc *e, const int32_t *re, const int32_t 
 #endif
     q[i >> 4] |= code << (2 * (i & 15));
   }
+  fx_acc pm = fx_bins_pow_max(re, im, NB, t);
+#else
+  /* fx_bins_to16, the codes and fx_bins_pow_max in one pass over the bins: the same values */
+  fx_acc pm = 0;
+  for (i = 0; i < 2 * NB; i++) {
+    int32_t x = i & 1 ? im[i >> 1] : re[i >> 1];
+    int16_t w = (int16_t)(s2 > 0 ? fx_rshr32(x, s2) : (int32_t)((uint32_t)x << -s2));
+    int32_t v = t16 ? fx_rshr32(x, t16) : x, d = v - sw_base(w, t16, s2);
+    unsigned code = d >= -1 && d <= 1 ? (unsigned)(d + 1) : 3u;
+#ifdef FX_CHECK
+    if (sw_level(w, code, t16, s2) != v) abort();
+#endif
+    sw[i] = w;
+    q[i >> 4] |= code << (2 * (i & 15));
+    if (i & 1) {
+      int32_t a = t ? fx_rshr32(re[i >> 1], t) : re[i >> 1], c = t ? fx_rshr32(x, t) : x;
+      fx_acc pq = fx_sq32(a) + fx_sq32(c);
+      if (pq > pm) pm = pq;
+    }
+  }
+#endif
   e->sexp[r] = (int16_t)s;
   e->st16[r] = (int16_t)t16;
   e->ss2[r] = (int16_t)s2;
-  while ((m2 >> t) >= ((uint32_t)1 << 19) - 1) t++;        /* rounding may add one */
-  fx_acc pm = fx_bins_pow_max(re, im, NB, t);
   while ((pm >> sp) >= ((fx_acc)1 << 31)) sp++;
   fx_bins_pow(re, im, p, NB, t, sp, sp ? (uint32_t)1 << (sp - 1) : 0);
 }
@@ -355,9 +396,53 @@ static void fx_nlp_dft(const int16_t *x, const int16_t *cos512, int32_t *rr, int
   }
 }
 #else
+/* Bins k and 128 - k from one pass: with C = cos512 and i = k n mod 512, bin 128 - k's
+   cosine at n is C[128 n - i] and its sine C[128 n - i - 128]; by n mod 4 these are
+   C[i], C[i - 128], -C[i], -C[i - 128] and -C[i + 128] ... , so the four sums of each
+   residue class of n give both bins. C[-j] = C[j] for every j and C[j + 256] = -C[j] except
+   at j = 0 and 256, where the table's C[256] = -32768 against C[0] = 32767 makes it
+   -C[j] - 1: those terms (k n a multiple of 128) are put right one by one. The sums are the
+   same integers as the direct loop's, so the bins are too. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static void nlp_dft_pair(const int16_t *x, const int16_t *c, int k, int32_t *rr, int32_t *qq) {
+  fx_acc R[4], Q[4], cr = 0, cq = 0;
+  int n, m, step = 128 / (k & -k);                        /* k n = 0 mod 128 every step samples */
+  for (m = 0; m < 4; m++) {
+    fx_acc r = 0, q = 0;
+    unsigned i = (unsigned)(k * m) & 511u, d = 4u * (unsigned)k;
+    for (n = m; n < 64; n += 8) {                         /* two a pass, so the loop costs less */
+      unsigned j = (i + d) & 511u;
+      r += (fx_acc)x[n] * c[i] + (fx_acc)x[n + 4] * c[j];
+      q += (fx_acc)x[n] * c[(i - 128u) & 511u] + (fx_acc)x[n + 4] * c[(j - 128u) & 511u];
+      i = (j + d) & 511u;
+    }
+    R[m] = r, Q[m] = q;
+  }
+  for (n = step; n < 64; n += step) {                     /* n = 0: i = 0 in class 0, nothing to put right */
+    unsigned i = (unsigned)(k * n) & 511u;
+    int cl = n & 3, odd = (i & 128u) != 0;                /* i in {128, 384} or {0, 256} */
+    if ((cl == 0 && odd) || (cl == 3 && !odd)) cq -= x[n];
+    if ((cl == 2 && !odd) || (cl == 3 && odd)) cr -= x[n];
+  }
+  fx_acc r1 = R[0] + R[1] + R[2] + R[3], q1 = Q[0] + Q[1] + Q[2] + Q[3];
+  fx_acc r2 = R[0] + Q[1] - R[2] - Q[3] + cr, q2 = R[1] - Q[0] + Q[2] - R[3] + cq;
+  FX_ACC_CHECK(r1); FX_ACC_CHECK(q1); FX_ACC_CHECK(r2); FX_ACC_CHECK(q2);
+  rr[k] = fx_rshr(r1, 15), qq[k] = fx_rshr(q1, 15);
+  rr[128 - k] = fx_rshr(r2, 15), qq[128 - k] = fx_rshr(q2, 15);
+}
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 static void fx_nlp_dft(const int16_t *x, const int16_t *cos512, int32_t *rr, int32_t *qq, int k0, int k1) {
   int k, n;
   for (k = k0; k < k1; k++) {
+    int k2 = 128 - k;
+    if (k2 >= k0 && k2 < k1 && k != 64) {
+      if (k < 64) nlp_dft_pair(x, cos512, k, rr, qq);   /* both bins; 128 - k is then skipped */
+      continue;
+    }
     fx_acc r = 0, q = 0;
     for (n = 0; n < 64; n++) {
       int i = (k * n) & 511;
@@ -408,15 +493,30 @@ static int nlp_bin(struct sotto_enc *e) {
     }
     for (i = 0; i < NSAMP; i += 5) {                          /* only the samples the decimation keeps */
       const int16_t *h = zh + i, *l = zl + i;
-      fx_acc a = 0, al = 0;
+      fx_acc a = 0;
+#ifdef FX_WIDE_MUL
+      for (j = 0; j < 48; j++) a += (fx_acc)FX_JOIN((int32_t)h[j], l[j]) * fx_nlp_fir[j];   /* the same sum in one */
+#else
+      fx_acc al = 0;
       for (j = 0; j < 48; j++) a += (fx_acc)h[j] * fx_nlp_fir[j];
       for (j = 0; j < 48; j++) al += (fx_acc)l[j] * fx_nlp_fir[j];
       a = FX_JOIN(a, al);
+#endif
       FX_ACC_CHECK(a);
       e->sq[(MPITCH - NSAMP + i) / 5] = fx_rshr(a, 15);
     }
   }
   FX_PROF(29, 0);
+  int cbin = e->prev_bin;
+#if SOTTO_SQUISH & 1
+#ifndef SQUISH_WAKE
+#define SQUISH_WAKE 2                   /* blk[] steps are 3 dB of block peak power */
+#endif
+  /* squish: the search every other block; with 4, also on a block whose level jumps (an onset) */
+  if ((e->n_an & 1) || ((SOTTO_SQUISH & 4) && e->blk[3] >= e->blk[2] + SQUISH_WAKE)) {
+#else
+  {
+#endif
   /* decimate by 5 (aligning the four blocks' exponents), window, normalise to 15 bits */
   int shx = e->blk[0];
   for (b = 1; b < 4; b++)
@@ -453,7 +553,7 @@ static int nlp_bin(struct sotto_enc *e) {
     if (P[k] > gmax) gmax = P[k], gbin = k;
   /* sub-multiples: prefer a lower pitch peak that is a local maximum above a threshold,
      a lower threshold near the previous frame's estimate */
-  int cbin = gbin;
+  cbin = gbin;
   for (mult = 2; gbin / mult >= 16; mult++) {
     int b = gbin / mult, bmin = fx_nlp_bmin[b], bmax = fx_nlp_bmax[b];
     if (bmin < 16) bmin = 16;
@@ -465,6 +565,7 @@ static int nlp_bin(struct sotto_enc *e) {
     /* lmax > 0.3 gmax, or 0.15 gmax near the previous estimate */
     if ((near ? 20 * lmax > 3 * gmax : 10 * lmax > 3 * gmax) && lmax > P[lbin - 1] && lmax > P[lbin + 1])
       cbin = lbin;
+  }
   }
   e->prev_bin = (int16_t)cbin;
   memmove(e->sq, e->sq + NSAMP / 5, (MPITCH - NSAMP) / 5 * sizeof(int32_t));
@@ -604,6 +705,13 @@ static int c2_voicing(const spec_t *f, uint32_t wo) {
     A2[m] = p;
     edge += 2 * (fx_uacc)wo;
   }
+  fx_acc lo = 0, hi = 0;
+  for (l = 1; l <= L / 2; l++) lo += A2[l];
+  for (l = L / 2; l <= L; l++) hi += A2[l];
+  /* the band ratios alone settle these, whatever the SNR test below says, so its harmonic
+     fits are skipped (the same answer) */
+  if (gt_mul(lo, 1, hi, 10)) return 1;
+  if (gt_mul(hi, 1, lo, 10) || (gt_mul(hi, 65536, lo, 164619) && wo <= 32212254u)) return 0;
   int l1 = L / 4;
   fx_acc sig = 0, err = 0;
   for (l = 1; l <= l1; l++) {
@@ -611,9 +719,6 @@ static int c2_voicing(const spec_t *f, uint32_t wo) {
     err += harm_fit(f, wo, l, NULL);
   }
   int v = gt_mul(sig, 65536, err, 260904);                  /* SNR > 6 dB */
-  fx_acc lo = 0, hi = 0;
-  for (l = 1; l <= L / 2; l++) lo += A2[l];
-  for (l = L / 2; l <= L; l++) hi += A2[l];
   if (!v && gt_mul(lo, 1, hi, 10)) v = 1;                   /* low/high ratio > 10 dB */
   if (v) {
     if (gt_mul(hi, 1, lo, 10)) v = 0;                       /* < -10 dB */
@@ -646,20 +751,31 @@ static uint32_t refine(const spec_t *f, uint32_t wo, uint32_t wo_max) {
   int s, i;
   static const uint32_t span[2] = {(uint32_t)5 << 16, (uint32_t)1 << 16}, step[2] = {(uint32_t)1 << 16, (uint32_t)1 << 14};
   static const int np[2] = {11, 9};
-  uint32_t p0 = recip48(wo);
+  uint32_t p0 = recip48(wo), pa = p0 - span[0];
+  fx_acc E0[11];                                            /* the first stage's sums, at pa + i */
+  int L0 = (int)(p0 >> 17);
   for (s = 0; s < 2; s++) {
     int L = (int)(p0 >> 17);                                /* floor(pi / Wo) */
     fx_acc best = -1;
     uint32_t pbest = p0;
     for (i = 0; i < np[s]; i++) {
       uint32_t p = p0 - span[s] + (uint32_t)i * step[s], w;
-      FX_PROF(14, 1);
-      w = recip48(p);
-      FX_PROF(14, 0);
-      int mx = L;                                           /* bins < 256 for m <= mx */
-      while (mx > 0 && (uint32_t)mx * w >= ((uint32_t)256 << 23) - ((uint32_t)1 << 22)) mx--;
-      fx_acc E = fx_hsum(f->p, w + ((uint32_t)1 << 22), w, mx);   /* m w + 1/2 bin: round(m w / 2^23) */
-      FX_ACC_CHECK(E);
+      fx_acc E;
+      /* the second stage's whole periods were summed by the first when they lie in its span
+         and the harmonic count is the same: the same sums, taken again */
+      uint32_t k = (p - pa) >> 16;
+      if (s == 1 && ((p - pa) & 0xFFFFu) == 0 && k < 11 && L == L0) {   /* p < pa wraps: k >= 11 */
+        E = E0[k];
+      } else {
+        FX_PROF(14, 1);
+        w = recip48(p);
+        FX_PROF(14, 0);
+        int mx = L;                                         /* bins < 256 for m <= mx */
+        while (mx > 0 && (uint32_t)mx * w >= ((uint32_t)256 << 23) - ((uint32_t)1 << 22)) mx--;
+        E = fx_hsum(f->p, w + ((uint32_t)1 << 22), w, mx);  /* m w + 1/2 bin: round(m w / 2^23) */
+        FX_ACC_CHECK(E);
+        if (s == 0) E0[i] = E;
+      }
       if (E > best) best = E, pbest = p;
     }
     p0 = pbest;
@@ -735,9 +851,46 @@ static int odd_peaks_clear(const spec_t *f, uint32_t w) {        /* w <= WO_HI, 
 }
 #endif
 
+#if SOTTO_FOLD
+/* frame t's 320 samples out of the ring (1 before the first sample, as the sums always took
+   them) and the running sums of their squares, so a lag's energies are two look-ups and only
+   the cross sum is a loop; the same integers as the per-sample sums */
+typedef struct {
+  int16_t x[MPITCH];
+  fx_acc q[MPITCH + 1];
+} nccf_win_t;
+
+static void nccf_win(const struct sotto_enc *e, int32_t t, nccf_win_t *w) {
+  int i;
+  int32_t s0 = t * NSAMP - (MPITCH - NSAMP), r = s0 < 0 ? 0 : s0 % XHN;
+  fx_acc q = 0;
+  for (i = 0; i < MPITCH; i++) {
+    int32_t v;
+    if (s0 + i < 0) v = 1;
+    else {
+      v = e->xh[r];
+      if (++r == XHN) r = 0;
+    }
+    w->x[i] = (int16_t)v;
+    w->q[i] = q;
+    q += (fx_acc)v * v;
+  }
+  w->q[MPITCH] = q;
+}
+
+/* lag P's cross sum and the two energies, as the per-sample loop summed them */
+static void nccf_sums(const nccf_win_t *w, int P, fx_acc *ab, fx_acc *aa, fx_acc *bb) {
+  int i;
+  fx_acc s = 0;
+  for (i = 0; i < MPITCH - P; i++) s += (fx_acc)w->x[i] * w->x[i + P];
+  *ab = s, *aa = w->q[MPITCH - P], *bb = w->q[MPITCH] - w->q[P];
+}
+
+#endif
+
 /* candidates and costs of frame t */
 #if SOTTO_UP && SOTTO_FOLD
-static int32_t nccf_q15(const struct sotto_enc *e, int32_t t, uint32_t per);
+static int32_t nccf_q15(const nccf_win_t *w, uint32_t per);
 static uint32_t recip48(uint32_t x);
 #endif
 
@@ -752,10 +905,13 @@ static void frame_costs(struct sotto_enc *e, int32_t t, int has_next) {
     int32_t u = t + dd[i];
     if (u < 0 || (dd[i] == 1 && !has_next)) continue;
     uint32_t base = R(e, u)->wo0;
-    for (j = 0; j < (dd[i] == 0 ? N_MU : 3); j++) {
+    for (j = 0; j < (dd[i] == 0 ? N_MU : (SOTTO_SQUISH & 2) ? 1 : 3); j++) {
       if (j == 3 && base < 112742892u) continue;              /* base / 3 below 70 Hz */
       uint32_t w0 = j == 0 ? base : j == 1 ? base * 2 : j == 2 ? (base + 1) >> 1 : (base + 1) / 3;   /* base < 2^28 */
       uint32_t w0c = w0 < WO_MIN ? WO_MIN : w0 > WO_HI ? WO_HI : (uint32_t)w0;
+      /* refine() moves the period at most 6 samples down: when even that is below 70 Hz, its
+         answer would be dropped below, so it isn't asked */
+      if (!(dd[i] == 0 && j == 0) && recip48(recip48(w0c) - ((uint32_t)6 << 16)) < 37580964u) continue;
       FX_PROF(8, 1);
       uint32_t w = refine(sp, w0c, WO_HI);
       FX_PROF(8, 0);
@@ -772,6 +928,10 @@ static void frame_costs(struct sotto_enc *e, int32_t t, int has_next) {
   }
   f->cost[0] = NAT(-0.5) + NAT(1.0) * (f->v0 > 0);
   int32_t lo[NCAND], lomin = 0;
+#if SOTTO_UP && SOTTO_FOLD
+  nccf_win_t win;
+  int have_win = 0;
+#endif
   for (c = 0; c < f->nc; c++) {
     uint32_t w = f->cand[c];
     f->lnc[c] = ln_wo(w);
@@ -786,7 +946,8 @@ static void frame_costs(struct sotto_enc *e, int32_t t, int has_next) {
     if (SOTTO_LOW_RANK) cst += lo[c] - lomin;
 #if SOTTO_UP && SOTTO_FOLD
     if ((UP_ODD_MAX_WO && w > UP_ODD_MAX_WO) || !odd_peaks_clear(sp, w)) {   /* 1.5 (nccf(2 w or 3 w) - 0.5) */
-      int32_t n2 = nccf_q15(e, t, recip48(2 * w)), n3 = nccf_q15(e, t, recip48(3 * w));
+      if (!have_win) nccf_win(e, t, &win), have_win = 1;     /* frame t's samples, once a frame */
+      int32_t n2 = nccf_q15(&win, recip48(2 * w)), n3 = nccf_q15(&win, recip48(3 * w));
       int32_t nm = n2 > n3 ? n2 : n3;
       if (nm > 16384) cst += 3 * (nm - 16384);
     }
@@ -1019,7 +1180,7 @@ fx_acc fx_shape_err(const int32_t *c, const int32_t *rec) {
   return d;
 }
 
-#if SOTTO_WPICK
+#if SOTTO_WPICK && SOTTO_SHAPE_SEARCH
 /* 10^(-x / 40) for x = 0..40 dB, Q12: vocoder_lab.shape_weights (gamma 0.5, floor 40 dB) */
 static const int16_t wpick_w[41] = {
   4096, 3867, 3651, 3446, 3254, 3072, 2900, 2738, 2584, 2440, 2303, 2175, 2053, 1938,
@@ -1047,6 +1208,7 @@ static fx_acc wpick_err(const int32_t *c, const int32_t *rec, const int16_t *w) 
 }
 #endif
 
+#if SOTTO_SHAPE_SEARCH
 /* M-best multistage search over every stage; c in dB Q16, rk the frame's rate-K envelope (dB
    Q8, for the weighted pick); hv: scratch for 512 values */
 static void msvq_search(const int32_t *c, const int32_t *rk, int16_t *idx, int32_t *hv) {
@@ -1077,6 +1239,7 @@ static void msvq_search(const int32_t *c, const int32_t *rk, int16_t *idx, int32
   }
   memcpy(idx, path[best], fx_cb_stages * sizeof(int16_t));
 }
+#endif
 
 /* envelope (dB Q8) at f (Hz Q4), as the decoder's */
 static int32_t env_at(const int32_t *rk, int32_t f) {
@@ -1100,17 +1263,15 @@ static void emit(struct sotto_enc *e, int cls, uint32_t wo_o);
 /* sinusoid.nccf(frame t's 320 samples, period) >= thr (Q8), period as Q16 samples: true when
    either whole lag next to the period reaches it. Sums at 15 bits, so products fit 40 bits. */
 static int nccf_ge(const struct sotto_enc *e, int32_t t, uint32_t per, int32_t thr_q8) {
-  int c, i;
+  int c;
   if (per < ((uint32_t)2 << 16)) return thr_q8 <= 0;
-  int32_t s0 = t * NSAMP - (MPITCH - NSAMP);
+  nccf_win_t w;
+  nccf_win(e, t, &w);
   for (c = 0; c < 2; c++) {
     int P = (int)(c ? (per + 65535u) >> 16 : per >> 16);
-    fx_acc ab = 0, aa = 0, bb = 0;
-    for (i = 0; i < MPITCH - P; i++) {
-      int32_t ia = s0 + i, ib = s0 + i + P;
-      int32_t a = ia < 0 ? 1 : e->xh[ia % XHN], b = ib < 0 ? 1 : e->xh[ib % XHN];
-      ab += (fx_acc)a * b, aa += (fx_acc)a * a, bb += (fx_acc)b * b;
-    }
+    fx_acc ab, aa, bb;
+    if (c && P == (int)(per >> 16)) break;                 /* a whole period: the same lag twice */
+    nccf_sums(&w, P, &ab, &aa, &bb);
     if (ab <= 0 || aa == 0 || bb == 0) {
       if (thr_q8 <= 0) return 1;
       continue;
@@ -1137,27 +1298,37 @@ static uint32_t isqrt64(uint64_t v) {
   return (uint32_t)r;
 }
 
-/* sinusoid.nccf(frame t's 320 samples, period), Q15 (0 when not positive), period as Q16
+/* sinusoid.nccf(frame t's 320 samples, period), Q15 (0 when not above 0.5), period as Q16
    samples; the larger at the two whole lags next to it, at 15-bit precision (nccf_ge) */
-static int32_t nccf_q15(const struct sotto_enc *e, int32_t t, uint32_t per) {
-  int c, i;
+static int32_t nccf_q15(const nccf_win_t *w, uint32_t per) {
+  int c;
   int32_t best = 0;
+  fx_acc ab2[2];
   if (per < ((uint32_t)2 << 16)) return 0;
-  int32_t s0 = t * NSAMP - (MPITCH - NSAMP);
+  {                                                         /* both lags' cross sums in one pass */
+    int P = (int)(per >> 16), n = MPITCH - P, i;
+    const int16_t *x = w->x, *y = w->x + P;
+    fx_acc s0 = 0, s1 = 0;
+    if (per & 0xFFFFu) {
+      for (i = 0; i < n - 1; i++) s0 += (fx_acc)x[i] * y[i], s1 += (fx_acc)x[i] * y[i + 1];
+      s0 += (fx_acc)x[n - 1] * y[n - 1];
+    } else
+      for (i = 0; i < n; i++) s0 += (fx_acc)x[i] * y[i];
+    ab2[0] = s0, ab2[1] = s1;
+  }
   for (c = 0; c < 2; c++) {
     int P = (int)(c ? (per + 65535u) >> 16 : per >> 16);
-    fx_acc ab = 0, aa = 0, bb = 0;
-    for (i = 0; i < MPITCH - P; i++) {
-      int32_t ia = s0 + i, ib = s0 + i + P;
-      int32_t a = ia < 0 ? 1 : e->xh[ia % XHN], b = ib < 0 ? 1 : e->xh[ib % XHN];
-      ab += (fx_acc)a * b, aa += (fx_acc)a * a, bb += (fx_acc)b * b;
-    }
+    fx_acc ab = ab2[c], aa = w->q[MPITCH - P], bb = w->q[MPITCH] - w->q[P];   /* as nccf_sums */
+    if (c && P == (int)(per >> 16)) break;                 /* a whole period: the same lag twice */
     if (ab <= 0 || aa == 0 || bb == 0) continue;
     fx_acc m = aa > bb ? aa : bb;
     int sh = 0;
     while ((m >> sh) >= ((fx_acc)1 << 15)) sh++;
     int64_t a2 = aa >> sh, b2 = bb >> sh, x = ab >> sh;
     if (a2 == 0 || b2 == 0) continue;
+    /* r <= 0.5 is taken as 0, which frame_costs, the only caller, treats alike (it adds a cost
+       only above 0.5): floor(sqrt(N / D)) <= 16384 <=> N < 16385^2 D, no division needed */
+    if (((uint64_t)(x * x) << 30) < (uint64_t)16385 * 16385 * (uint64_t)(a2 * b2)) continue;
     uint64_t r2 = ((uint64_t)(x * x) << 30) / (uint64_t)(a2 * b2);   /* r^2, Q30 */
     int32_t r = (int32_t)isqrt64(r2);                                   /* Q15 */
     if (r > 32768) r = 32768;
@@ -1178,7 +1349,13 @@ static uint32_t refine_kept(const struct sotto_enc *e, int32_t t, uint32_t wo) {
   return refine(&sp, wo < WO_MIN ? WO_MIN : wo > WO_HI ? WO_HI : wo, WO_HI);
 }
 
-/* sinusoid.fold_subharmonics, one decided frame at a time (c/sotto.c fold_step) */
+/* sinusoid.fold_subharmonics, one decided frame at a time (c/sotto.c fold_step). Kept out of
+   line: inlined into decide on the UV-5R Mini (pi32v2-llvm 23.1.6-2 -Os, LTO), wd's 64-bit
+   widening went to a stack pair whose high word was never written, and that word then served
+   as the zero of the 64-bit compares below (blowfang radios/uv5rmini, plain mod/hsfull.c). */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 static uint32_t fold_step(struct sotto_enc *e, int32_t t, uint32_t wd, int vo) {
   uint32_t out = wd;
   int held = 0;
@@ -1292,7 +1469,12 @@ static void decide(struct sotto_enc *e, int32_t t, int k) {
     if (a[h] < amax - DB(50)) a[h] = amax - DB(50);
   /* np.interp of the harmonic levels at the rate-K frequencies (harmonic h at h f0) */
   for (j = 0; j < K; j++) {
+#ifdef __TMS320C55X__
     fx_uacc u = fx_udiv_shl((fx_uacc)fx_kfreq[j], 38, (fx_uacc)wo * 125, NULL);   /* kfreq 2^41 / (1000 wo): harmonics, Q16 */
+#else   /* kfreq < 2^16, so kfreq 2^38 fits 64 bits: one division, the same quotient (a 32-bit
+           core's 64-bit division is a library call, and fx_udiv_shl makes 10 to 20 of them) */
+    fx_uacc u = ((fx_uacc)fx_kfreq[j] << 38) / ((fx_uacc)wo * 125);
+#endif
     int32_t ui = (int32_t)(u >> 16), fr = (int32_t)(u & 0xFFFF);
     if (ui < 1) rk[j] = a[0];
     else if (ui >= L) rk[j] = a[L - 1];
@@ -1325,7 +1507,9 @@ static void decide(struct sotto_enc *e, int32_t t, int k) {
     }
     memcpy(e->c_e, c, sizeof e->c_e);
     FX_PROF(6, 1);
+#if SOTTO_SHAPE_SEARCH
     if (!e->no_shape) msvq_search(c, rk, e->idx_e, e->re);   /* e->re is free here */
+#endif
     FX_PROF(6, 0);
     e->wo_e = wo;
     /* v3.6: energy of the envelope at the harmonics */
@@ -1363,7 +1547,7 @@ static void emit(struct sotto_enc *e, int cls, uint32_t wo_o) {
   put_bits(out, &pos, code, 2);
   put_bits(out, &pos, wi, 7);
   put_bits(out, &pos, ei, 5);
-  for (s = 0; s < fx_cb_stages; s++) put_bits(out, &pos, e->no_shape ? 0 : e->idx_e[s], fx_cb_bits[s]);
+  for (s = 0; s < fx_cb_stages; s++) put_bits(out, &pos, !SOTTO_SHAPE_SEARCH || e->no_shape ? 0 : e->idx_e[s], fx_cb_bits[s]);
   qp->code = (int16_t)code;
   qp->wi = (int16_t)(a == 0 && b != 0 ? wo_index(wo_o) : wi);
   qp->ei = (int16_t)ei;
@@ -1404,7 +1588,14 @@ void sotto_enc_destroy(struct sotto_enc *e) { free(e); }
 unsigned sotto_fx_enc_bytes(void) { return (unsigned)(sizeof(struct sotto_enc) + FX_ENC_SCRATCH * sizeof(int32_t)); }
 unsigned sotto_fx_enc_shared_bytes(void) { return (unsigned)sizeof(struct sotto_enc); }
 
-static void analyse_10ms(struct sotto_enc *e, const short *x) {
+/* The 10 ms analysis up to the pitch track's step; nonzero when a frame is due for its decision.
+   Kept out of line so that its stack (the spectrum and pitch work, about 3 KB on a small core) is
+   given back before the decision's (about 4 KB) is taken: the UV-5R Mini runs this encoder from
+   a RAM module on an 8 KB stack (blowfang mod/hsfull.c). */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static int analyse_front(struct sotto_enc *e, const short *x) {
   int i;
   memmove(e->hist, e->hist + NSAMP, (HIST - NSAMP) * sizeof(int16_t));
   for (i = 0; i < NSAMP; i++) e->hist[HIST - NSAMP + i] = x[i];
@@ -1442,8 +1633,15 @@ static void analyse_10ms(struct sotto_enc *e, const short *x) {
     frame_costs(e, a - 1, 1);
     FX_PROF(4, 0);
     viterbi_step(e, a - 1);
+    return a - 1 - LAG >= 0;
+  }
+  return 0;
+}
+
+static void analyse_10ms(struct sotto_enc *e, const short *x) {
+  if (analyse_front(e, x)) {
     FX_PROF(5, 1);
-    if (a - 1 - LAG >= 0) decide_from(e, e->n_dec++, a - 1);
+    decide_from(e, e->n_dec++, e->n_an - 2);
     FX_PROF(5, 0);
   }
 }

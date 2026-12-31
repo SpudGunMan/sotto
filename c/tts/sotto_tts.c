@@ -21,7 +21,7 @@ void sotto_lr_enc_end(struct sotto_lr_enc *e);
 int sotto_lr_enc_pop(struct sotto_lr_enc *e, unsigned char out[SOTTO_BYTES_PER_FRAME]);
 #include "../fixed/fx_tables.h"
 
-extern const char sotto_tts_rules[], sotto_tts_lexicon[];
+extern const char sotto_tts_rules[], sotto_tts_lexicon[], sotto_tts_stts_lexicon[];
 
 #define NC 19
 #define FRAME 0.02
@@ -564,7 +564,7 @@ struct sotto_tts {
   double *c;
   unsigned char *sf;
   int nsf;
-  char *phones, *wtext;
+  char *phones, *wtext, *ipa;
   double *wt0;
   span_t *sp;                  /* the callsign elements spoken with a whole-word unit */
   int nsp, csp;
@@ -648,6 +648,222 @@ static int text_to_phrases(struct sotto_tts *t, const char *s) {
   }
   return close_phrase(t, w0, '.');
 }
+
+/* ------------------------------------------------------------------ the neural voices' front end
+   (tts/stts_frontend.py): the words and phones above, spelled as espeak-ng writes en-us IPA,
+   then as the voices' 64 phoneme ids (tts/stts_ref.py SYMBOLS) */
+static const char *const STTS_SYM[64] = {
+  "^", "$", " ", ".", ",", "?", "!", ":", ";", "-", "\u02c8", "\u02cc", "\u02d0",
+  "p", "b", "t", "d", "k", "\u0261", "\u0294", "\u027e",
+  "f", "v", "\u03b8", "\u00f0", "s", "z", "\u0283", "\u0292", "h",
+  "m", "n", "\u014b", "l", "\u0279", "w", "j",
+  "r", "x", "c", "g",
+  "i", "\u026a", "e", "\u025b", "\u00e6", "a", "\u0251", "\u0252", "\u0254", "o",
+  "\u028a", "u", "\u028c", "\u0259", "\u025a", "\u025c", "\u0250", "\u1d7b", "\u1d4a",
+  "(", ")", "\"", "\u2014"};
+/* by phone id (PH): stressed and unstressed vowels, consonants */
+static const char *const STTS_V1[NP] = {
+  "", "\u0251\u02d0", "\u00e6", "\u028c", "\u0254\u02d0", "a\u028a", "a\u026a", "\u025b", "\u025c\u02d0",
+  "e\u026a", "\u026a", "i\u02d0", "o\u028a", "\u0254\u026a", "\u028a", "u\u02d0", "\u0259", "\u025a"};
+static const char *const STTS_V0[NP] = {
+  "", "\u0259", "\u00e6", "\u0259", "\u0254\u02d0", "a\u028a", "a\u026a", "\u025b", "\u025a",
+  "e\u026a", "\u026a", "i", "o\u028a", "\u0254\u026a", "\u028a", "u\u02d0", "\u0259", "\u025a"};
+static const char *const STTS_C[NP] = {
+  [B] = "b", [CH] = "t\u0283", [D] = "d", [DH] = "\u00f0", [F] = "f", [G] = "\u0261", [HH] = "h",
+  [JH] = "d\u0292", [K] = "k", [L] = "l", [M] = "m", [N] = "n", [NG] = "\u014b", [P] = "p",
+  [R] = "\u0279", [S] = "s", [SH] = "\u0283", [T] = "t", [TH] = "\u03b8", [V] = "v", [W] = "w",
+  [Y] = "j", [Z] = "z", [ZH] = "\u0292"};
+/* espeak-ng's forms of the function words in running speech: "word ipa", one a line */
+static const char STTS_FUNC[] =
+  "a \u0250\nan \u00e6n\nthe \u00f0\u0259\nof \u028cv\nto t\u0259\nin \u026an\non \u0254n\nat \u00e6t\n"
+  "by ba\u026a\nfor f\u0254\u02d0\u0279\nfrom f\u0279\u028cm\nwith w\u026a\u00f0\nas \u00e6z\nand \u00e6nd\n"
+  "or \u0254\u02d0\u0279\nbut b\u02cc\u028ct\nnor n\u02c8\u0254\u02d0\u0279\nso s\u02cco\u028a\nif \u026af\n"
+  "than \u00f0\u0250n\nthen \u00f0\u02c8\u025bn\nthat \u00f0\u00e6t\nthis \u00f0\u026as\nthese \u00f0i\u02d0z\n"
+  "those \u00f0o\u028az\nis \u026az\nam \u00e6m\nare \u0251\u02d0\u0279\nwas w\u028cz\nwere w\u025c\u02d0\n"
+  "be bi\u02d0\nbeen b\u02cc\u026an\nbeing b\u02cci\u02d0\u026a\u014b\nhave h\u00e6v\nhas h\u0250z\nhad h\u00e6d\n"
+  "do d\u02c8u\u02d0\ndoes d\u02c8\u028cz\ndid d\u02c8\u026ad\ncan k\u00e6n\ncould k\u028ad\nwill w\u026al\n"
+  "would w\u028ad\nshall \u0283\u02cc\u00e6l\nshould \u0283\u02cc\u028ad\nmay m\u02c8e\u026a\nmight m\u02cca\u026at\n"
+  "must m\u02c8\u028cst\ni \u02c8a\u026a\nme m\u02cci\u02d0\nmy ma\u026a\nwe wi\u02d0\nus \u02cc\u028cs\n"
+  "our \u02cca\u028a\u025a\nyou ju\u02d0\nyour j\u028a\u0279\nhe hi\u02d0\nhim h\u02cc\u026am\nhis h\u026az\n"
+  "she \u0283i\u02d0\nher h\u025c\u02d0\nit \u026at\nits \u026ats\nthey \u00f0e\u026a\nthem \u00f0\u02cc\u025bm\n"
+  "their \u00f0\u025b\u0279\nthere \u00f0\u025b\u0279\nhere h\u02c8\u026a\u0279\nnot n\u02cc\u0251\u02d0t\nno n\u02c8o\u028a\n"
+  "what w\u028ct\nwhich w\u02cc\u026at\u0283\nwho h\u02ccu\u02d0\nwhom h\u02c8u\u02d0m\nwhose h\u02ccu\u02d0z\n"
+  "when w\u025bn\nwhere w\u02cc\u025b\u0279\nhow h\u02cca\u028a\nall \u02c8\u0254\u02d0l\nany \u02cc\u025bni\n"
+  "some s\u02cc\u028cm\neach \u02c8i\u02d0t\u0283\nevery \u02c8\u025bv\u0279i\ninto \u02cc\u026ant\u028a\n"
+  "onto \u02cc\u0251\u02d0nt\u028a\nup \u02cc\u028cp\ndown d\u02cca\u028an\nout \u02c8a\u028at\n"
+  "over \u02cco\u028av\u025a\noff \u02c8\u0254f\nabout \u0250b\u02cca\u028at\njust d\u0292\u02c8\u028cst\n";
+static const char STTS_JOIN_THE[] = " of in on for from with that was ";   /* "\u026an\u00f0\u0259": no space */
+
+static lex_t *g_slex;
+static int g_nslex;
+
+static int parse_stts_lexicon(void) {
+  static int done;
+  if (done) return 0;
+  int cap = 0;
+  const char *s = sotto_tts_stts_lexicon;
+  while (*s) {
+    const char *e = strchr(s, '\n');
+    int n = e ? (int)(e - s) : (int)strlen(s);
+    if (n > 0 && s[0] != ';') {
+      const char *sp = memchr(s, ' ', n);
+      if (sp) {
+        GROW(g_slex, g_nslex, cap);
+        g_slex[g_nslex].w = s, g_slex[g_nslex].nw = (int)(sp - s), g_slex[g_nslex].ph = sp + 1;
+        g_nslex++;
+      }
+    }
+    s += n + (e ? 1 : 0);
+  }
+  done = 1;
+  return 0;
+}
+
+/* the file is sorted (tools/tts_lexicon.py), so a binary search */
+static const lex_t *slex_find(const char *w) {
+  int lo = 0, hi = g_nslex - 1, n = (int)strlen(w);
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2;
+    const lex_t *L = &g_slex[mid];
+    int m = L->nw < n ? L->nw : n, c = strncmp(L->w, w, m);
+    if (!c) c = L->nw - n;
+    if (!c) return L;
+    if (c < 0) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return NULL;
+}
+
+static const char *func_ipa(const char *w, int *len) {
+  int n = (int)strlen(w);
+  for (const char *s = STTS_FUNC; *s;) {
+    const char *sp = strchr(s, ' '), *e = strchr(s, '\n');
+    if ((int)(sp - s) == n && !strncmp(s, w, n)) {
+      *len = (int)(e - sp - 1);
+      return sp + 1;
+    }
+    s = e + 1;
+  }
+  return NULL;
+}
+
+typedef struct { char *b; int n, cap; } sbuf_t;
+static int sb_put(sbuf_t *b, const char *s, int n) {
+  if (n < 0) n = (int)strlen(s);
+  if (b->n + n + 1 > b->cap) {
+    int cap = (b->n + n + 1) * 2;
+    char *nb = realloc(b->b, cap);
+    if (!nb) return -1;
+    b->b = nb, b->cap = cap;
+  }
+  memcpy(b->b + b->n, s, n);
+  b->n += n;
+  b->b[b->n] = 0;
+  return 0;
+}
+
+/* stts_frontend.word_ipa */
+static int word_ipa(sbuf_t *b, const phs_t *ph, int n) {
+  int r = 0;
+  for (int i = 0; i < n; i++) {
+    int p = ph[i].p, s = ph[i].s;
+    if (vowel(p)) {
+      if (s == 1) r |= sb_put(b, "\u02c8", -1);
+      if (s == 2) r |= sb_put(b, "\u02cc", -1);
+      int pp = i ? ph[i - 1].p : PAU;
+      if (p == IH && !s && i == n - 2 && (ph[n - 1].p == D || ph[n - 1].p == Z) && i > 0 &&
+          (pp == T || pp == D || pp == S || pp == Z || pp == SH || pp == ZH || pp == CH || pp == JH))
+        r |= sb_put(b, "\u1d7b", -1);
+      else
+        r |= sb_put(b, s ? STTS_V1[p] : STTS_V0[p], -1);
+    } else if (p == T && i > 0 && i < n - 1 && (vowel(ph[i - 1].p) || ph[i - 1].p == R) && vowel(ph[i + 1].p) &&
+               !ph[i + 1].s) {
+      r |= sb_put(b, "\u027e", -1);
+    } else {
+      r |= sb_put(b, STTS_C[p], -1);
+    }
+  }
+  return r;
+}
+
+/* stts_ref.ipa_to_ids: BOS, the symbols it knows, EOS */
+static int ipa_ids(const char *s, unsigned char *ids, int max) {
+  int n = 0;
+  if (max < 2) return -1;
+  ids[n++] = 0;
+  while (*s) {
+    int len = 1;
+    unsigned char c = (unsigned char)*s;
+    if (c >= 0xF0) len = 4;
+    else if (c >= 0xE0) len = 3;
+    else if (c >= 0xC0) len = 2;
+    for (int k = 0; k < 64; k++)
+      if ((int)strlen(STTS_SYM[k]) == len && !strncmp(STTS_SYM[k], s, len)) {
+        if (n < max - 1) ids[n++] = (unsigned char)k;
+        break;
+      }
+    for (int k = 0; k < len && *s; k++) s++;
+  }
+  ids[n++] = 1;
+  return n;
+}
+
+int sotto_tts_ids(struct sotto_tts *t, const char *text, unsigned char *ids, int max) {
+  if (parse_stts_lexicon() || text_to_phrases(t, text)) return -1;
+  sbuf_t b = {0};
+  int r = sb_put(&b, "", 0);
+  for (int j = 0; j < t->nphr; j++) {
+    const phrase_t *P = &t->phr[j];
+    if (j) r |= sb_put(&b, " ", 1);
+    int start = b.n;
+    for (int k = 0; k < P->nw; k++) {
+      const word_t *w = &t->words[P->w0 + k];
+      char lw[64], nx[64] = "", st[64];
+      int m = 0, len;
+      int c0 = 0;
+      for (; w->text[c0] && c0 < 63; c0++) lw[c0] = (char)tolower((unsigned char)w->text[c0]);
+      lw[c0] = 0;
+      if (k + 1 < P->nw) {
+        const char *q = t->words[P->w0 + k + 1].text;
+        int c = 0;
+        for (; q[c] && c < 63; c++) nx[c] = (char)tolower((unsigned char)q[c]);
+        nx[c] = 0;
+      }
+      const char *f = w->spell ? NULL : func_ipa(lw, &len);
+      if (f) {
+        int the = !strcmp(nx, "the");
+        if (the && !strcmp(lw, "for")) r |= sb_put(&b, "f\u025a", -1);
+        else r |= sb_put(&b, f, len);
+        if (!(the && in_list(STTS_JOIN_THE, lw))) r |= sb_put(&b, " ", 1);
+        continue;
+      }
+      phs_t ph[MAXPH];
+      int n = w->nph;
+      memcpy(ph, w->ph, n * sizeof ph[0]);
+      if (w->content) {
+        for (int c = 0; lw[c]; c++)
+          if ((lw[c] >= 'a' && lw[c] <= 'z') || lw[c] == '\'') st[m++] = lw[c];
+        st[m] = 0;
+        const lex_t *L = slex_find(st);
+        if (L) n = lex_phones(L, ph);
+      }
+      r |= word_ipa(&b, ph, n);
+      r |= sb_put(&b, " ", 1);
+    }
+    while (b.n > start && b.b[b.n - 1] == ' ') b.b[--b.n] = 0;
+    char e[2] = {P->end, 0};
+    r |= sb_put(&b, e, 1);
+  }
+  if (r) {
+    free(b.b);
+    return -1;
+  }
+  free(t->ipa);
+  t->ipa = b.b;
+  return ipa_ids(t->ipa, ids, max);
+}
+
+const char *sotto_tts_ipa(const struct sotto_tts *t) { return t->ipa ? t->ipa : ""; }
 
 /* ------------------------------------------------------------------ prosody (tts/prosody.py) */
 static int add_q(struct sotto_tts *t, int p, int stress, int content, int word, int phrase, int spell, int gw, char end) {
@@ -1265,7 +1481,7 @@ struct sotto_tts *sotto_tts_create(const unsigned char *table, unsigned table_le
   if (parse_rules() || parse_lexicon()) return NULL;
   struct sotto_tts *t = calloc(1, sizeof *t);
   if (!t) return NULL;
-  if (read_table(t, table, table_len) || (prosody && (prosody_len < 10 || memcmp(prosody, "STP1", 4)))) {
+  if ((table && read_table(t, table, table_len)) || (prosody && (prosody_len < 10 || memcmp(prosody, "STP1", 4)))) {
     sotto_tts_destroy(t);
     return NULL;
   }
@@ -1282,7 +1498,7 @@ void sotto_tts_destroy(struct sotto_tts *t) {
   if (!t) return;
   free(t->fr), free(t->words), free(t->phr), free(t->seq), free(t->K);
   free(t->code), free(t->wi), free(t->ei), free(t->c), free(t->sf), free(t->phones);
-  free(t->wtext), free(t->wt0), free(t->wu), free(t->wf), free(t->sp);
+  free(t->wtext), free(t->wt0), free(t->wu), free(t->wf), free(t->sp), free(t->ipa);
   free(t);
 }
 

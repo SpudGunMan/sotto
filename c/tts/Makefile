@@ -16,7 +16,7 @@ SRCS = sotto_tts.c \
        ../fixed/sotto_fx_lr.c \
        ../sotto_vlr_tables.c
 
-all: sotto_tts
+all: sotto_tts stts_cli
 
 sotto_tts: tts_cli.c $(SRCS) sotto_tts.h
 	$(CC) $(CFLAGS) $(DEFS) -I.. -I../fixed -o $@ tts_cli.c $(SRCS) -lm
@@ -24,6 +24,11 @@ sotto_tts: tts_cli.c $(SRCS) sotto_tts.h
 data:
 	cd ../.. && python3 tools/tts_cdata.py
 
+# the SottoTTS neural voices (stts_net.c) on their own: phoneme ids in, head frames or 8 kHz out
+# (with sotto-tts's front end for -text)
+stts_cli: stts_cli.c stts_net.c stts_net.h $(SRCS) sotto_tts.h
+	$(CC) $(CFLAGS) $(DEFS) -I.. -I../fixed -o $@ stts_cli.c stts_net.c $(SRCS) -lm
+
 clean:
-	rm -f sotto_tts
+	rm -f sotto_tts stts_cli
 .PHONY: all data clean

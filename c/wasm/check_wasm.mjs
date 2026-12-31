@@ -69,7 +69,7 @@ for (const f of readdirSync(dir).filter(f => f.endsWith(".bit")).sort()) {
 // encoder: same 16-bit input to both encoders. The two libms may differ in the last bit of a
 // few results, which could flip a near-tie in the pitch tracker or the VQ search and change a run
 // of frames, so the check asks for 97% identical frames. Measured: 100% on every clip, now that
-// each call restarts Codec 2's random generator (before, frames after a decode differed: 98-100%).
+// each call starts its own random phase generator (before, frames after a decode differed: 98-100%).
 for (const f of readdirSync(dir).filter(f => f.endsWith("__original16.flac")).sort()) {
   const raw = join(tmp, "in.raw"), bit = join(tmp, "out.bit");
   try {

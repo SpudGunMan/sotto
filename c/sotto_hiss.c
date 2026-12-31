@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "codec2_fft.h"
+#include "sotto_fft.h"
 #include "sotto.h"
 #include "sotto_hiss_tables.h"
 #include "sotto_internal.h"
@@ -100,11 +100,11 @@ static double interp(double x, const double *xp, const double *fp, int n) {
 
 /* ------------------------------------------------------------------ STFT and bands */
 /* power spectrum of 320 samples through the sqrt-Hann window (hiss_band.stft) */
-static void stft_power(codec2_fftr_cfg fft, const double *x, double *P) {
+static void stft_power(sotto_fftr_cfg fft, const double *x, double *P) {
   float in[HN];
-  COMP out[NBIN];
+  sotto_cpx out[NBIN];
   for (int i = 0; i < HN; i++) in[i] = (float)(x[i] * win[i]);
-  codec2_fftr(fft, in, out);
+  sotto_fftr(fft, in, out);
   for (int k = 0; k < NBIN; k++) P[k] = (double)out[k].real * out[k].real + (double)out[k].imag * out[k].imag;
 }
 
@@ -231,7 +231,7 @@ typedef struct {
 
 struct sotto_dec16 {
   struct sotto_dec *core;
-  codec2_fftr_cfg fwd, inv;
+  sotto_fftr_cfg fwd, inv;
   long n;                                   /* frames received */
   long nend;                                /* frames in all, once the stream ended, else -1 */
   double y8[DY8];                           /* aligned 8 kHz output, y8[j] at j & (DY8-1) */
@@ -272,8 +272,8 @@ struct sotto_dec16 *sotto_dec16_create(void) {
   if (!d) return NULL;
   init_tables();
   d->core = sotto_dec_create();
-  d->fwd = codec2_fftr_alloc(HN, 0, NULL, NULL);
-  d->inv = codec2_fftr_alloc(HN, 1, NULL, NULL);
+  d->fwd = sotto_fftr_alloc(HN, 0);
+  d->inv = sotto_fftr_alloc(HN, 1);
   d->nend = -1;
   d->kmax = -1;
   d->last_true = -1;
@@ -285,8 +285,8 @@ struct sotto_dec16 *sotto_dec16_create(void) {
 void sotto_dec16_destroy(struct sotto_dec16 *d) {
   if (!d) return;
   sotto_dec_destroy(d->core);
-  codec2_fftr_free(d->fwd);
-  codec2_fftr_free(d->inv);
+  sotto_fftr_free(d->fwd);
+  sotto_fftr_free(d->inv);
   free(d);
 }
 
@@ -390,7 +390,7 @@ static void dec_stage_b(struct sotto_dec16 *d, long t) {
   d->wv = a * d->wv + (1 - a) * want;
   double lvo[16];
   for (int b = 0; b < 16; b++) lvo[b] = d->lv[b] + s->fade + VOICED_TRIM;
-  COMP X[NBIN];
+  sotto_cpx X[NBIN];
   for (int k = 0; k < NBIN; k++) {
     double m1 = sqrt(pow(10, interp(fr_hz[k], hbc, s->p, 4) / 10)) * ramp[k] * s->mask;
     double m2 = sqrt(pow(10, interp(fr_hz[k], fhc, lvo, 16) / 10)) * ramp[k] * d->wv;
@@ -400,7 +400,7 @@ static void dec_stage_b(struct sotto_dec16 *d, long t) {
     X[k].imag = (float)(m * sin(ph));
   }
   float y[HN];
-  codec2_fftri(d->inv, X, y);
+  sotto_fftri(d->inv, X, y);
   for (int i = 0; i < HN; i++) {
     long j = HH * t + i;
     d->out[j & (ORING - 1)] += y[i] / HN * win[i];
@@ -565,8 +565,8 @@ struct sotto_lr_dec16 *sotto_lr_dec16_create(void) {
   struct sotto_dec16 *d = &L->h;
   init_tables();
   d->lr = sotto_lr_dec_create();
-  d->fwd = codec2_fftr_alloc(HN, 0, NULL, NULL);
-  d->inv = codec2_fftr_alloc(HN, 1, NULL, NULL);
+  d->fwd = sotto_fftr_alloc(HN, 0);
+  d->inv = sotto_fftr_alloc(HN, 1);
   if (!d->lr || !d->fwd || !d->inv) {
     sotto_lr_dec16_destroy(L);
     return NULL;
@@ -583,8 +583,8 @@ struct sotto_lr_dec16 *sotto_lr_dec16_create(void) {
 void sotto_lr_dec16_destroy(struct sotto_lr_dec16 *L) {
   if (!L) return;
   sotto_lr_dec_destroy(L->h.lr);
-  codec2_fftr_free(L->h.fwd);
-  codec2_fftr_free(L->h.inv);
+  sotto_fftr_free(L->h.fwd);
+  sotto_fftr_free(L->h.inv);
   free(L);
 }
 
@@ -642,7 +642,7 @@ typedef struct {                            /* one core frame in the rule ring *
 struct sotto_enc16 {
   struct sotto_enc *core;
   struct sotto_dec *ldec;                   /* the encoder's own decoder (hiss_band._low16) */
-  codec2_fftr_cfg fwd;
+  sotto_fftr_cfg fwd;
   long ncall;                               /* 320-sample calls so far */
   long nend;                                /* frames in all once the input ended, else -1 */
   double x16[EX16];                         /* input, short units */
@@ -681,7 +681,7 @@ static void enc_init(struct sotto_enc16 *e) {
   init_tables();
   e->core = sotto_enc_create();
   e->ldec = sotto_dec_create();
-  e->fwd = codec2_fftr_alloc(HN, 0, NULL, NULL);
+  e->fwd = sotto_fftr_alloc(HN, 0);
   e->nend = -1;
   e->lkmax = -1;
   e->msgpos = MSG_BITS;
@@ -698,7 +698,7 @@ void sotto_enc16_destroy(struct sotto_enc16 *e) {
   if (!e) return;
   sotto_enc_destroy(e->core);
   sotto_dec_destroy(e->ldec);
-  codec2_fftr_free(e->fwd);
+  sotto_fftr_free(e->fwd);
   free(e);
 }
 
@@ -1130,7 +1130,7 @@ void sotto_lr_enc16_destroy(struct sotto_lr_enc16 *L) {
   if (!L) return;
   sotto_enc_destroy(L->h.core);
   sotto_dec_destroy(L->h.ldec);
-  codec2_fftr_free(L->h.fwd);
+  sotto_fftr_free(L->h.fwd);
   sotto_lr_enc_destroy(L->lr);
   free(L);
 }
@@ -1403,8 +1403,8 @@ struct sotto_vlr_dec16 *sotto_vlr_dec16_create(int rate) {
   init_tables();
   V->m = m, V->mi = mi;
   V->vlr = sotto_vlr_dec_create(rate);
-  d->fwd = codec2_fftr_alloc(HN, 0, NULL, NULL);
-  d->inv = codec2_fftr_alloc(HN, 1, NULL, NULL);
+  d->fwd = sotto_fftr_alloc(HN, 0);
+  d->inv = sotto_fftr_alloc(HN, 1);
   if (!V->vlr || !d->fwd || !d->inv) {
     sotto_vlr_dec16_destroy(V);
     return NULL;
@@ -1421,8 +1421,8 @@ struct sotto_vlr_dec16 *sotto_vlr_dec16_create(int rate) {
 void sotto_vlr_dec16_destroy(struct sotto_vlr_dec16 *V) {
   if (!V) return;
   sotto_vlr_dec_destroy(V->vlr);
-  codec2_fftr_free(V->h.fwd);
-  codec2_fftr_free(V->h.inv);
+  sotto_fftr_free(V->h.fwd);
+  sotto_fftr_free(V->h.inv);
   free(V);
 }
 
@@ -1525,7 +1525,7 @@ struct sotto_vlr_enc16 *sotto_vlr_enc16_create(int rate) {
 void sotto_vlr_enc16_destroy(struct sotto_vlr_enc16 *V) {
   if (!V) return;
   sotto_enc_destroy(V->h.core);
-  codec2_fftr_free(V->h.fwd);
+  sotto_fftr_free(V->h.fwd);
   sotto_vlr_enc_destroy(V->vlr);
   sotto_vlr_dec_destroy(V->loc);
   free(V);

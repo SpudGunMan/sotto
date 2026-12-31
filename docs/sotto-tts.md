@@ -253,6 +253,36 @@ python tools/tts_ccheck.py [--robot] [--trained]   # C against Python
 make -C c/wasm install-tts check-tts   # docs/sotto_tts.wasm and its check (clang, wasm-ld, wasi-libc)
 ```
 
+## Neural voices (December 2026)
+
+The sound tables above stitch stored units. The neural voices, Micro (8 KB) and Sweet (17 KB), were
+trained on hamlet (blowfang PR #606) to copy Kokoro af_heart directly: phoneme ids in, sotto's raw
+synthesis parameters out every 20 ms (f0, energy, voicing for each half frame, 20 envelope bands),
+then sotto's own fixed-point synthesiser (`sotto_dec_synth_raw`). `c/tts/stts_net.c` runs them in
+integers only: 99.1 % (Micro) and 98.7 % (Sweet) of its outputs equal the float reference, the rest
+within 13/256, durations identical (`tools/stts_check.py`). `sotto_tts_ids` is their front end, with
+no espeak: the espeak forms of ~100 function words and an 11,269-word lexicon from CMUdict
+(`tts/data/stts_lexicon.txt`); `tools/stts_fecheck.py` holds the C front end to the Python one.
+The web page runs both voices (`tts_neural` in `c/wasm/sotto_tts_wasm.c`, the same samples as
+`c/tts/stts_cli -text -pcm`), and Micro runs on the UV-21 Pro handheld (blowfang
+`docs/uv21-sotto-micro.md`).
+
+Before and after, on the 45 test sentences of blowfang's `tools/tts_compare.py --set long` (none
+trained on), at 8 kHz, word error rate of Parakeet / Whisper:
+
+| Voice | Size | Parakeet | Whisper |
+|---|---|---|---|
+| Robot, first try (2026-11-21) | 493 B | 53 % | 70 % |
+| Robot (2026-11-22) | 4.1 KB | 31 % | 39 % |
+| Diphone (2026-11-21) | 37 KB | 20 % | 27 % |
+| Micro, neural (2026-12-25) | 8 KB | 13 % | 24 % |
+| Sweet, neural (2026-12-25) | 17 KB | 7 % | 14 % |
+| Kokoro af_heart (the teacher) | 88 MB | 4 % | 5 % |
+
+The tables' rows are `c/tts/sotto_tts` (the 493 B robot from commit af5c1ab), the neural rows
+`stts_cli -text` (our front end, not espeak's ids), Kokoro resampled to 8 kHz. The page's clips
+(`docs/tts-samples/ba*.mp3`) are three of these sentences from each.
+
 ## Use
 
 ```sh

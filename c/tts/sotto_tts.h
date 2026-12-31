@@ -25,8 +25,12 @@ struct sotto_tts;
 
 extern const unsigned char sotto_tts_robot[], sotto_tts_diphone[], sotto_tts_prosody[], sotto_tts_wordunits[];
 extern const unsigned sotto_tts_robot_len, sotto_tts_diphone_len, sotto_tts_prosody_len, sotto_tts_wordunits_len;
+/* the neural voices for c/tts/stts_net.c (stts_init): Sotto-Micro (8 KB) and Sotto-Sweet (17 KB) */
+extern const unsigned char sotto_tts_micro[], sotto_tts_sweet[];
+extern const unsigned sotto_tts_micro_len, sotto_tts_sweet_len;
 
-/* table: a robot.stt or diphone.stt image; prosody: prosody.bin, or NULL for the rules only.
+/* table: a robot.stt or diphone.stt image, or NULL for the front end alone (sotto_tts_ids);
+   prosody: prosody.bin, or NULL for the rules only.
    Both must outlive the synthesiser. NULL on a bad image or no memory. */
 struct sotto_tts *sotto_tts_create(const unsigned char *table, unsigned table_len,
                                    const unsigned char *prosody, unsigned prosody_len);
@@ -57,6 +61,12 @@ int sotto_tts_frames(const struct sotto_tts *t, const int **code, const int **wi
    start time in seconds */
 const char *sotto_tts_words(const struct sotto_tts *t);
 int sotto_tts_word_times(const struct sotto_tts *t, const double **t0);
+
+/* The neural voices' front end (tts/stts_frontend.py): text -> the SottoTTS phoneme ids
+   (c/tts/stts_net.h; BOS 0 first, EOS 1 last) into ids, at most max; returns how many, or -1.
+   sotto_tts_ipa: the same as espeak-style IPA (UTF-8), until the next call. */
+int sotto_tts_ids(struct sotto_tts *t, const char *text, unsigned char *ids, int max);
+const char *sotto_tts_ipa(const struct sotto_tts *t);
 
 #ifdef __cplusplus
 }

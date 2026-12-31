@@ -1,6 +1,8 @@
 # sotto 1200 slim encoder: a transmitter for the UV-K6
 
-*2026-11-19; coder updated 2026-11-28 (joint, peak-weighted A pick). `c/fixed/sotto_fx_slim.c` (API `c/fixed/sotto_slim.h`), bench driver
+*2026-11-19; coder updated 2026-11-28 (joint, peak-weighted A pick); headset pitch check and
+real-input FFT 2026-12-08/09. For the full encoder's analysis with this coder on a bigger core,
+see [sotto-squish.md](sotto-squish.md). `c/fixed/sotto_fx_slim.c` (API `c/fixed/sotto_slim.h`), bench driver
 `c/fixed/slim_enc.c` (`make -C c fixed/sotto_slim_enc`), Cortex-M0 bench
 `tools/cm0_slim_build.sh` and `c/fixed/cm0/run_slim.py`, tests `tests/test_slim.py`.*
 
@@ -163,17 +165,81 @@ The cycle bench: `sh tools/cm0_slim_build.sh -Oz`, then
 `python3 c/fixed/cm0/run_slim.py --profile --bits M0.bit IN.raw`. The M0 build's superframes
 are the PC build's, bit for bit.
 
-## On the K6: what is left
+## Where it runs
 
-- **The radio has no microphone path into the MCU.** The mic goes straight to the FD6818's
-  modulator. The only audio the MCU can read today is received FM, demodulated from the chip's
-  GP0 IF stream. So the first on-radio use is to listen to an FM signal and encode it; a live
-  microphone needs a probe of the chip's transmit-side GP0 codes first.
-- **RAM.** Code and tables (10.7 KB) plus state (3.1 KB) left about 1.6 KB of the 15,408-byte
-  block for the audio front end and the message; the 2026-11-28 coder takes about 0.9 KB of
-  that (700 B of code, 188 B of state) and 160 B more stack, so a module short of room builds
-  with `-DSLIM_JOINT=0`. A real-input FFT (512 B of state), the DCT
-  from a 21-entry cosine table (0.7 KB) and the cell lists read from a library slot (1.3 KB)
-  would give that back.
-- **SPI time** is taken from the pager's measured 34 µs a read; a cell's vectors are scattered
-  through the codebook, so each is its own read.
+- **The K6** (blowfang): the FM receiver module fmsotto (`c/k6/mod/fmsotto.c`, blowfang
+  `docs/k6-fm-sotto.md`) codes received FM, demodulated from the FD6818's GP0 IF stream. It and
+  the parked microphone modules micsotto and micspi build this encoder through
+  blowfang's `c/k6/mod/slim_k6.h`: the first coder (`SLIM_JOINT 0`, since the 2026-11-28 coder
+  cost about 6 % of real time the radio didn't have) with `SLIM_SUBH` and `SLIM_RFFT` (below,
+  on since 2026-12-08), in a module block of 16,688 bytes (API level 16). The cell lists come
+  from a deck in the SPI module library and the DCT from its 21 magnitudes (`SLIM_DCT_MAG`),
+  which keeps both tables out of the module block. The SPI reads are bound by the CPU's byte-at-a-time polling, not the bus
+  clock, so a cell-ordered copy of the vectors would save about 3 % of the CPU.
+- **The UV-5R Mini** (blowfang `radios/uv5rmini/`): the headset module hssotto codes a
+  Bluetooth headset's microphone with this encoder and `SLIM_SUBH`. Since system image 9
+  (2026-12-10) the image also carries [sotto squish](sotto-squish.md), the full encoder's
+  analysis with this encoder's coder, which keeps low voices' pitch through a headset better at
+  75 % of the Mini's real time at 120 MHz; the launcher's SOTTO app (hsduplex) codes with it.
+
+## Bluetooth headsets: `-DSLIM_SUBH=1`
+
+The UV-5R Mini codes a Bluetooth headset's microphone (HFP, CVSD at 8 kHz) with this encoder.
+A headset passes little below 300 Hz, so a low voice loses its first harmonics. Its first formant
+then rings near 350-450 Hz, the correlation at a third, a quarter or a fifth of the true period
+wins, and the lag taper favours it: a male voice is coded at three to five times its pitch.
+
+Measured on the 16 voices of set A (2026-12-08), pitch against pYIN on the clean original, as a
+share of voiced frames. "Headset" is a 300-3400 Hz band-pass (4th-order Butterworth) and then
+the Mini's own CVSD round trip; the band-pass alone gives the same numbers, so CVSD is not the
+cause.
+
+| | clean, slim | headset, full | headset, slim | headset, slim + SUBH |
+| --- | --- | --- | --- | --- |
+| over 1.6x high | 0.3 % | 1.2 % | 4.5 % | 1.4 % |
+| over 1.6x low | 0.3 % | 0.6 % | 0.7 % | 1.1 % |
+| over 20 % off | 1.1 % | 2.3 % | 6.1 % | 3.5 % |
+| voiced, coded unvoiced | 6.3 % | 12.5 % | 7.9 % | 8.3 % |
+
+PESQ-NB through the fixed decoder, scored against the headset-path input: 2.413 -> 2.541 over the
+16 voices (the eight male voices +0.03..+0.37, the eight female voices -0.01..+0.13). On clean
+input the 35-voice PESQ moves 2.714 -> 2.705.
+
+**What it does.** A candidate lag of 250 Hz or more that would enter the Viterbi with a score of
+at least 400/1024 gets a power spectrum of its half: the middle 128 samples at 4 kHz (32 ms, Hann),
+as a 64-point complex FFT of sample pairs unpacked to the real spectrum (31.25 Hz bins), made once
+a half and only when such a candidate shows up. Between each two of its harmonics from 250 Hz to
+1.8 kHz it finds the strongest bin, two bins clear of either harmonic; the mean margin of the
+harmonics over those peaks (log2 only at the peaks), under 6 dB, costs the candidate 90/1024 of a
+score point per dB. A true high voice has nothing between its harmonics; a fraction of a low
+voice's period has that voice's own harmonics there. Voicing still comes from the scores before
+the cost, so the test doesn't make frames unvoiced. Knobs 18-25 in the bench build
+(`SLIMFLAGS="-DSLIM_TUNE -DSLIM_SUBH=1"`).
+
+**Costs.** No new state beyond 2 bytes a half: the spectrum uses the lag search's scratch once its
+running sums are done. Cortex-M0 bench (`tools/cm0_slim_build.sh`, `SLIM_JOINT=0`, `-Oz`, MHz for
+real time, mean over set A, worst block in brackets):
+
+| | clean | headset band | code |
+| --- | --- | --- | --- |
+| default | 25.1 (29.1) | 27.7 (28.9) | 41,468 B |
+| `SLIM_SUBH` | 26.1 (33.8) | 31.0 (33.9) | +744 B |
+| `SLIM_RFFT` | 23.3 | 25.9 | +180 B |
+| `SLIM_SUBH` + `SLIM_RFFT` | 24.2 (32.6) | 29.1 (32.2) | +820 B |
+
+The first version (a 48 ms window and a 256-point FFT for every half) cost 31.7 and 47.2 MHz. The
+Mini runs the encoder at about a quarter of real time and the K6 has about 1.4 MHz to spare, so
+both flags stay off by default here, and the bits of a default build are unchanged. Blowfang's K6
+and Mini builds turn them on.
+
+**Not fixed.** A narrow first formant right on the second harmonic of a mid voice (220 Hz under a
+450 Hz formant) still doubles: nothing lies between the doubled candidate's harmonics but weak odd
+harmonics. Candidates below 250 Hz are not tested (testing them halved breathy female voices).
+
+## `-DSLIM_RFFT=1`: the envelope's real-input FFT
+
+The envelope's 256-point FFT of a real window does twice the work it needs. With the flag, sample
+pairs go in as one 128-point complex FFT and the harmonic sums read each bin back from it
+(X[k] = E[k] + W^k O[k]). It saves about 1.8 MHz on the M0 and changes the bits a little: 35-voice
+PESQ 2.714 -> 2.692 (a 1/256 dB step in the level constant alone moves it 0.007-0.014), headset
+path 2.413 -> 2.410, 2.541 -> 2.536 with `SLIM_SUBH`. Pitch is unchanged within a frame or two.

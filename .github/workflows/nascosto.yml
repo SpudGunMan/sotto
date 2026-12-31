@@ -1,0 +1,43 @@
+# Nascosto (nascosto/, SPEC.md there): Python reference components and their unit gates. Python
+# only (numpy, scipy, soundfile, pystoi, pesq) plus cc for the C99 contract header check; nothing
+# here builds the codec. It runs when nascosto/ changes, or what it imports or reads:
+# tts/stts_ref.py's symbol table and the corpus clips in docs/samples/v38/. The desktop app
+# (nascosto/studio/) has its own workflow, nascosto-studio.yml. One path per line.
+name: Nascosto
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'nascosto/**'
+      - '!nascosto/studio/**'
+      - 'tts/**'
+      - 'docs/samples/v38/**'
+      - '.github/workflows/nascosto.yml'
+  pull_request:
+    paths:
+      - 'nascosto/**'
+      - '!nascosto/studio/**'
+      - 'tts/**'
+      - 'docs/samples/v38/**'
+      - '.github/workflows/nascosto.yml'
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python packages
+        run: |
+          pip install \
+            numpy \
+            scipy \
+            soundfile \
+            pystoi \
+            pesq \
+            pytest \
+            pytest-xdist
+      - name: unit gates
+        run: python -m pytest -q -n auto --dist loadgroup --durations=10 nascosto/tests

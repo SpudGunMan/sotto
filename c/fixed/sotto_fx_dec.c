@@ -27,6 +27,30 @@
 #include "fx_internal.h"
 #include "fx_tables.h"
 
+/* SNT1-inspired fast synthesizer options (docs/snt1-synth.md):
+ *  -DFX_SKIP_UNV_MP   : skip min_phase() on unvoiced halves (!vc)
+ *  -DFX_FFT_MP        : 128-pt real FFT cepstral min_phase() via fx_fft (drops fx_mp_cos/sin)
+ *  -DFX_GLOTTAL_DISP  : 2-stage all-pass glottal phase dispersion on voiced harmonics
+ *  -DFX_WAVETABLE     : 256-pt voiced wavetable + linear f0 glide via 128-pt complex fx_fft
+ *  -DFX_IFFT_NOISE    : 256-pt real IFFT broadband noise + 160-sample Hann 50% COLA
+ *  -DFX_FAST_SYNTH    : the four speed stages together, glottal dispersion left out (zero
+ *                       bitstream changes). It cost PESQ on the 34-voice set (docs/snt1-synth.md,
+ *                       "Review"); add -DFX_GLOTTAL_DISP to try it on top */
+#ifdef FX_FAST_SYNTH
+#ifndef FX_SKIP_UNV_MP
+#define FX_SKIP_UNV_MP
+#endif
+#ifndef FX_FFT_MP
+#define FX_FFT_MP
+#endif
+#ifndef FX_WAVETABLE
+#define FX_WAVETABLE
+#endif
+#ifndef FX_IFFT_NOISE
+#define FX_IFFT_NOISE
+#endif
+#endif
+
 #ifdef SOTTO_V38
 #define V38 1
 #else
@@ -64,23 +88,51 @@ typedef struct {
   int32_t g[2];               /* concealment gain of the two halves, dB Q8 */
 } dframe_t;
 
+#if defined(FX_WAVETABLE) || defined(FX_IFFT_NOISE)
+#define FX_FFT_RE_LEN 256
+#define FX_FFT_IM_LEN 129
+#elif defined(FX_FFT_MP)
+#define FX_FFT_RE_LEN 128
+#define FX_FFT_IM_LEN 65
+#endif
+
 #ifdef FX_SYNTH_STATE
 /* -DFX_SYNTH_STATE: synth's arrays in the decoder's state instead of on the stack (2 KB of its
    2.2 KB frame on the M0): the K6 keeps the state in its RAM arena, whose stack is short. The
    same arithmetic: every array is written before it's read, A cleared as the stack one is */
 typedef struct {
   int32_t A[MAXL + 1];
-  uint32_t phi[MAXL + 1], ph[NBIN];
+#if !defined(FX_WAVETABLE) || !defined(FX_IFFT_NOISE)
+  uint32_t phi[MAXL + 1];
   int16_t bin[MAXL], re[MAXL], im[MAXL];
 #ifdef FX_NARROW_MUL
   fx_acc ab[NSAMP];
+#endif
+#endif
+  uint32_t ph[NBIN];
+#ifdef FX_FFT_RE_LEN
+  int32_t fft_re[FX_FFT_RE_LEN];
+  int32_t fft_im[FX_FFT_IM_LEN];
 #endif
 } synth_ws_t;
 #endif
 
 struct sotto_dec {
+#if !defined(FX_WAVETABLE) || !defined(FX_IFFT_NOISE)
   int32_t sn[2 * NSAMP];      /* overlap-add buffer, samples Q4 */
+#endif
+#ifndef FX_WAVETABLE
   uint32_t ex_phase;          /* pitch-pulse phase, Q32 turns */
+#else
+  int16_t wt[2][257];         /* two single-period voiced wavetables (index 256 wraps to 0) */
+  uint32_t wt_phase;          /* wavetable phase accumulator, Q32 turns */
+  uint32_t wt_wo;             /* previous half-frame Wo, Q32 turns/sample */
+  int16_t wt_cur;             /* active wavetable bank (0 or 1) */
+  int16_t wt_voiced;          /* 1 if previous half-frame had voiced harmonics */
+#endif
+#ifdef FX_IFFT_NOISE
+  int16_t noise_ola[NSAMP];   /* 50% overlap-add tail for 160-sample Hann IFFT noise */
+#endif
   int32_t bg_est;             /* background level, dB Q8 */
   uint32_t seed;              /* random phase generator */
   unsigned char last[SOTTO_BYTES_PER_FRAME];
@@ -95,6 +147,90 @@ struct sotto_dec {
 
 const fx_dec_info_t *sotto_dec_info(const struct sotto_dec *d) { return &d->info; }
 static const int32_t fb_q4[FX_NFB] = {1250L * 16, 1750L * 16, 2250L * 16, 2750L * 16, 3250L * 16, 3600L * 16, 3800L * 16};
+
+#ifdef FX_GLOTTAL_DISP
+/* Clean-room 2-stage all-pass glottal phase dispersion (a = 0.72, 0.45) at the 65 phase bins
+   (0..4000 Hz, 62.5 Hz/bin), Q16 turns: sum_a (-w - 2 atan2(a sin w, 1 - a cos w)) / (2 pi). */
+static const uint16_t fx_glottal_ph[NBIN] = {
+  0u, 61066u, 56735u, 52654u, 48886u, 45452u, 42344u, 39537u, 37000u, 34703u,
+  32615u, 30712u, 28970u, 27372u, 25900u, 24539u, 23279u, 22107u, 21016u, 19996u,
+  19042u, 18146u, 17302u, 16507u, 15756u, 15045u, 14370u, 13728u, 13117u, 12533u,
+  11976u, 11442u, 10929u, 10437u, 9963u, 9507u, 9066u, 8640u, 8227u, 7827u,
+  7438u, 7060u, 6692u, 6334u, 5983u, 5641u, 5306u, 4978u, 4655u, 4339u,
+  4028u, 3721u, 3419u, 3121u, 2826u, 2535u, 2246u, 1960u, 1676u, 1394u,
+  1113u, 834u, 556u, 278u, 0u,
+};
+#endif
+
+#ifdef FX_IFFT_NOISE
+/* First half (0..80) of 160-sample periodic Hann window, Q14 (16384 = 1.0):
+   symmetric around 80 so w[i] + w[i + 80] == 16384 for exact 50% COLA. */
+static const int16_t fx_hann80[NSAMP + 1] = {
+  0, 6, 25, 57, 101, 157, 226, 308, 401, 506,
+  624, 752, 893, 1045, 1207, 1381, 1565, 1759, 1963, 2176,
+  2399, 2631, 2872, 3120, 3377, 3641, 3912, 4189, 4473, 4762,
+  5057, 5357, 5661, 5968, 6280, 6594, 6910, 7229, 7549, 7870,
+  8192, 8514, 8835, 9155, 9474, 9790, 10104, 10416, 10723, 11027,
+  11327, 11622, 11911, 12195, 12472, 12743, 13007, 13264, 13512, 13753,
+  13985, 14208, 14421, 14625, 14819, 15003, 15177, 15339, 15491, 15632,
+  15760, 15878, 15983, 16076, 16158, 16227, 16283, 16327, 16359, 16378,
+  16384,
+};
+#endif
+
+#ifdef FX_FFT_MP
+/* Strided fx_rfft_split reading fx_cos512 at step = 512 / n (n = 2 * n2). */
+static void rfft_split_512(int32_t *re, int32_t *im, int n2, int step) {
+  int k;
+  int32_t z0r = re[0], z0i = im[0];
+  for (k = 1; k < n2 - k; k++) {
+    int j = n2 - k;
+    int idx = k * step;
+    int16_t c = fx_cos512[idx], s = fx_cos512[(idx + 384) & 511];
+    int32_t ar = re[k] + re[j], ai = im[k] - im[j];
+    int32_t br = re[k] - re[j], bi = im[k] + im[j];
+    int32_t wr = fx_q15_mac2(bi, c, -br, s), wi = fx_q15_mac2(-br, c, -bi, s);
+    re[k] = (ar + wr + 2) >> 2, im[k] = (ai + wi + 2) >> 2;
+    re[j] = (ar - wr + 2) >> 2, im[j] = (wi - ai + 2) >> 2;
+  }
+  if (k == n2 - k) re[k] = (re[k] + 1) >> 1, im[k] = (1 - im[k]) >> 1;
+  re[0] = (z0r + z0i + 1) >> 1, im[0] = 0;
+  re[n2] = (z0r - z0i + 1) >> 1, im[n2] = 0;
+}
+#endif
+
+#if defined(FX_FFT_MP) || defined(FX_WAVETABLE) || defined(FX_IFFT_NOISE)
+/* Strided fx_irfft_pre reading fx_cos512 at step = 512 / n (n = 2 * n2). */
+static void irfft_pre_512(int32_t *re, int32_t *im, int n2, int step) {
+  int k;
+  {
+    int32_t gr = re[0] + re[n2], gi = im[0] - im[n2], er = re[0] - re[n2], ei = im[0] + im[n2];
+    re[0] = (gr - ei + 1) >> 1, im[0] = (gi + er + 1) >> 1;
+  }
+  for (k = 1; k < n2 - k; k++) {
+    int j = n2 - k;
+    int idx = k * step;
+    int16_t c = fx_cos512[idx], s = fx_cos512[(idx + 384) & 511];
+    int32_t gr = re[k] + re[j], gi = im[k] - im[j];
+    int32_t er = re[k] - re[j], ei = im[k] + im[j];
+    int32_t hr = fx_q15_mac2(er, c, ei, s), hi = fx_q15_mac2(ei, c, -er, s);
+    re[k] = (gr - hi + 1) >> 1, im[k] = (gi + hr + 1) >> 1;
+    re[j] = (gr + hi + 1) >> 1, im[j] = (hr - gi + 1) >> 1;
+  }
+}
+#endif
+
+#if defined(FX_WAVETABLE) || defined(FX_IFFT_NOISE)
+/* 256-pt real IFFT of Hermitian spectrum in re/im[0..128] (with DC and Nyquist zeroed) into
+   re[0..255]: re[n] = (2 / 256) sum_{k=1..127} (re[k] cos(2 pi k n / 256) + im[k] sin(...)). */
+static void irfft256(int32_t *re, int32_t *im) {
+  re[0] = im[0] = re[128] = im[128] = 0;
+  irfft_pre_512(re, im, 128, 2);
+  FX_YIELD();
+  fx_fft(re, im, 128);
+  fx_rfft_unpack(re, im, 128);
+}
+#endif
 
 /* mean rk below 1 kHz minus mean rk above 2 kHz, dB Q8 (hiss_band: rk[KLO].mean() - rk[KHI].mean()) */
 static int32_t rk_tilt(const int32_t *rk) {
@@ -188,6 +324,51 @@ static int32_t env_at(const int32_t *rk, int32_t f) {
 }
 
 /* minimum phase at the 65 bins (Q32 turns) from the harmonic levels A[1..L] (dB Q8) */
+#ifdef FX_FFT_MP
+static void min_phase(const int32_t *A, int L, uint32_t wo, uint32_t *ph, int32_t *re, int32_t *im) {
+  int i, n;
+  /* parabolic interpolation through 3 neighbouring harmonics (Codec 2's interp_para). With
+     equal spacing, in units of harmonics: y = y2 + t (y3 - y1) / 2 + t^2 (y3 - 2 y2 + y1) / 2 */
+  uint32_t rw = (uint32_t)fx_udiv_shl(1, 56, wo, NULL);   /* 2^56 / wo: bins -> harmonics, Q31 */
+  int k = 0;
+  int32_t g0 = 0;
+  for (i = 0; i < NBIN; i++) {
+    int32_t u = (int32_t)(((fx_uacc)i * rw) >> 15);  /* bin i in harmonics, Q16 */
+    while (((int32_t)(k + 2) << 16) < u && k < L - 3) k++;
+    int32_t y1 = A[k + 1], y2 = A[k + 2], y3 = A[k + 3];
+    int32_t t = u - ((int32_t)(k + 2) << 16);
+    int32_t tt = (int32_t)(fx_mul32(t, t) >> 16);
+    int32_t g = y2 + (int32_t)(fx_mul32(t, y3 - y1) >> 17) + (int32_t)(fx_mul32(tt, y3 - 2 * y2 + y1) >> 17);
+    if (i == 0) g0 = g;
+    g -= g0;                                         /* DC offset does not affect cepstrum n >= 1 */
+    if (g > 32767) g = 32767; else if (g < -32768) g = -32768;
+    re[i] = g << 7;                                  /* dB Q15, |re| <= 2^22 */
+    im[i] = 0;
+  }
+  /* 128-pt real IFFT of even log-magnitude -> real cepstrum C[0..63] in dB Q15 */
+  FX_YIELD();
+  irfft_pre_512(re, im, 64, 4);
+  fx_fft(re, im, 64);
+  fx_rfft_unpack(re, im, 64);
+  /* causal folded cepstrum (n = 1..63, scaled Q17) -> 128-pt real FFT -> Im = -sum C[n] sin / 128 */
+  re[0] = 0;
+  for (n = 1; n < 64; n++) re[n] <<= 2;
+  for (n = 64; n < 128; n++) re[n] = 0;
+  FX_YIELD();
+  fx_rfft_pack(re, im, 64);
+  fx_fft(re, im, 64);
+  rfft_split_512(re, im, 64, 4);
+  /* phi[k] = (256 * ln 10 / (40 pi)) * 2^15 * im[k] = 153709.81 * im[k] in Q32 turns */
+  ph[0] = ph[64] = 0;
+  for (i = 1; i < 64; i++) {
+#ifdef __TMS320C55X__
+    ph[i] = (uint32_t)fx_mul32(im[i], 153710);
+#else
+    ph[i] = (uint32_t)im[i] * 153710u;
+#endif
+  }
+}
+#else
 static void min_phase(const int32_t *A, int L, uint32_t wo, uint32_t *ph) {
   int i, n, j;
   int32_t G[NBIN], cc[NBIN];
@@ -272,6 +453,7 @@ static void min_phase(const int32_t *A, int L, uint32_t wo, uint32_t *ph) {
     }
   }
 }
+#endif
 
 /* one 10 ms half */
 #ifdef FX_HISS_LIGHT
@@ -307,12 +489,24 @@ static void synth(struct sotto_dec *d, uint32_t wo, int v, const int32_t *rk, in
   int h, i, j;
 #ifdef FX_SYNTH_STATE
   int32_t *A = d->ws.A;                      /* harmonic levels, dB Q8 */
-  uint32_t *phi = d->ws.phi, *ph = d->ws.ph;
+  uint32_t *ph = d->ws.ph;
+#if !defined(FX_WAVETABLE) || !defined(FX_IFFT_NOISE)
+  uint32_t *phi = d->ws.phi;
   int16_t *bin = d->ws.bin, *re = d->ws.re, *im = d->ws.im;
+#endif
+#ifdef FX_FFT_RE_LEN
+  int32_t *fft_re = d->ws.fft_re, *fft_im = d->ws.fft_im;
+#endif
   memset(A, 0, sizeof d->ws.A);
 #else
   int32_t A[MAXL + 1] = {0};                 /* harmonic levels, dB Q8 */
-  uint32_t phi[MAXL + 1], ph[NBIN];
+  uint32_t ph[NBIN];
+#if !defined(FX_WAVETABLE) || !defined(FX_IFFT_NOISE)
+  uint32_t phi[MAXL + 1];
+#endif
+#ifdef FX_FFT_RE_LEN
+  int32_t fft_re[FX_FFT_RE_LEN], fft_im[FX_FFT_IM_LEN];
+#endif
 #endif
   FX_YIELD();
   if (!v && (V38_UV || wo < WO_MIN)) wo = WO_MIN;   /* v3.8: unvoiced noise harmonics 50 Hz apart */
@@ -350,19 +544,287 @@ static void synth(struct sotto_dec *d, uint32_t wo, int v, const int32_t *rk, in
     if (vc < 2) vc = 2;
   }
   FX_YIELD();
-  FX_PROF(11, 1);
-  min_phase(A, L, wo, ph);
-  FX_PROF(11, 0);
+#ifdef FX_SKIP_UNV_MP
+  if (vc)
+#endif
+  {
+    FX_PROF(11, 1);
+#ifdef FX_FFT_MP
+    min_phase(A, L, wo, ph, fft_re, fft_im);
+#else
+    min_phase(A, L, wo, ph);
+#endif
+    FX_PROF(11, 0);
+  }
   FX_YIELD();
+  /* background-noise postfilter tracker */
+  int32_t e = fx_db_power_sum(A + 1, L) - fx_log2_to_db_pow(fx_log2((uint32_t)L));
+  if (e < BG_THRESH && !vc) d->bg_est = fx_rshr((fx_acc)d->bg_est * 58982 + (fx_acc)e * 6554, 16);
+
+#if defined(FX_WAVETABLE) || defined(FX_IFFT_NOISE)
+  int32_t y_out[NSAMP];
+  memset(y_out, 0, sizeof y_out);
+  FX_PROF(12, 1);
+
+  /* ---- Part A: Voiced component (256-pt wavetable + linear f0 glide, or classic OLA) ---- */
+#ifdef FX_WAVETABLE
+  {
+    int lv = !vc ? 0 : (vc == 1 ? L : (vc - 1 < L ? vc - 1 : L));
+    int16_t *wcur = d->wt[d->wt_cur];
+    int has_v = 0;
+    if (lv > 0) {
+      int32_t amax = DB(-200);
+      for (h = 1; h <= lv; h++) {
+#ifndef FX_IFFT_NOISE
+        if (A[h] < d->bg_est + BG_MARGIN) continue;
+#endif
+        if (!has_v || A[h] > amax) amax = A[h];
+        has_v = 1;
+      }
+      if (has_v) {
+        int32_t l2 = fx_db_to_log2_amp(amax);
+        int qa = 13 - (int)((l2 + 65535) >> 16);
+        if (qa > 30) qa = 30;
+        else if (qa < -8) qa = -8;
+        memset(fft_re, 0, 129 * sizeof(int32_t));
+        memset(fft_im, 0, 129 * sizeof(int32_t));
+        for (h = 1; h <= lv; h++) {
+#ifndef FX_IFFT_NOISE
+          if (A[h] < d->bg_est + BG_MARGIN) continue;
+#endif
+          uint32_t b = ((uint32_t)h * wo + ((uint32_t)1 << 24)) >> 25;
+          uint32_t ph_h = ph[b];
+#ifdef FX_GLOTTAL_DISP
+          ph_h += ((uint32_t)fx_glottal_ph[b] << 16);
+#endif
+#ifdef FX_IFFT_NOISE
+          if (A[h] < d->bg_est + BG_MARGIN) ph_h = rnd_phase(d);
+#endif
+          int32_t a = fx_exp2(fx_db_to_log2_amp(A[h]) + 65536, qa);
+          fft_re[h] = (int32_t)fx_rshr(fx_mul32x16(a, fx_cos(ph_h)), 8);
+          fft_im[h] = -(int32_t)fx_rshr(fx_mul32x16(a, fx_sin(ph_h)), 8);
+        }
+        irfft256(fft_re, fft_im);
+        for (i = 0; i < 256; i++) {
+          int32_t s = qa > 0 ? fx_rshr32(fft_re[i], qa) : qa < 0 ? (fft_re[i] << -qa) : fft_re[i];
+          wcur[i] = (int16_t)(s > 32767 ? 32767 : s < -32767 ? -32767 : s);
+        }
+        wcur[256] = wcur[0];
+      }
+    }
+    if (!has_v && d->wt_voiced) memset(wcur, 0, sizeof d->wt[0]);
+    if (has_v || d->wt_voiced) {
+      const int16_t *w0 = d->wt[d->wt_cur ^ 1];
+      const int16_t *w1 = wcur;
+      uint32_t wo_lo = (d->wt_voiced && has_v) ? d->wt_wo : (has_v ? wo : d->wt_wo);
+      uint32_t wo_hi = has_v ? wo : d->wt_wo;
+      int32_t dwo_step = (int32_t)(wo_hi - wo_lo) / NSAMP;
+      uint32_t inc = wo_lo;
+      uint32_t ph_acc = d->wt_phase;
+      for (i = 0; i < NSAMP; i++) {
+        ph_acc += inc;
+        inc += (uint32_t)dwo_step;
+        unsigned idx = (unsigned)(ph_acc >> 24);
+        int32_t frac = (int32_t)((ph_acc >> 9) & 0x7FFF);
+        int32_t s0 = w0[idx] + (((int32_t)(w0[idx + 1] - w0[idx]) * frac + 16384) >> 15);
+        int32_t s1 = w1[idx] + (((int32_t)(w1[idx + 1] - w1[idx]) * frac + 16384) >> 15);
+        int32_t a15 = (int32_t)i * 410;              /* i / 80 in Q15 (0..32390) */
+        y_out[i] = s0 + (((s1 - s0) * a15 + 16384) >> 15);
+      }
+      d->wt_phase = ph_acc;
+      d->wt_wo = wo_hi;
+      d->wt_voiced = (int16_t)has_v;
+      d->wt_cur ^= 1;
+    }
+  }
+#endif
+
+  /* ---- Part B: Broadband IFFT noise component (v == 0 and MIXED > 1 kHz) ---- */
+#ifdef FX_IFFT_NOISE
+  if (v == 0 || (v == MIXED && vc <= L)) {
+    int b_lo = (v == 0) ? 4 : 32;                    /* 125 Hz (unvoiced) or 1000 Hz (MIXED) */
+    int32_t p_unv = (v == 0) ? fx_db_power_sum(A + 1, L) : fx_db_power_sum(A + vc, L - vc + 1);
+    int ek = 0;
+    for (i = b_lo; i < 128; i++) {
+      int32_t f = (int32_t)i * 500;                  /* bin i * 31.25 Hz in Hz Q4 */
+      if (f <= fx_kfreq[0]) fft_re[i] = rk[0];
+      else if (f >= fx_kfreq[K - 1]) fft_re[i] = rk[K - 1];
+      else {
+        while (fx_kfreq[ek + 1] < f) ek++;
+        int32_t fr = (int32_t)(fx_mul32(f - fx_kfreq[ek], fx_kinvw[ek]) >> 16);
+        fft_re[i] = rk[ek] + (int32_t)((fx_mul32(rk[ek + 1] - rk[ek], fr) + 32768) >> 16);
+      }
+    }
+    int32_t p_bins = fx_db_power_sum(fft_re + b_lo, 128 - b_lo);
+    /* -131 dB Q8 = 10 log10((2/3) / (3/4)): exact Hann vs triangular fx_pn 50% OLA power ratio */
+    int32_t ngain = p_unv - p_bins - 131;
+    int32_t bmax = fft_re[b_lo] + ngain;
+    for (i = b_lo; i < 128; i++) {
+      fft_re[i] += ngain;
+      if (fft_re[i] > bmax) bmax = fft_re[i];
+    }
+    int32_t nl2 = fx_db_to_log2_amp(bmax);
+    int nqa = 13 - (int)((nl2 + 65535) >> 16);
+    if (nqa > 30) nqa = 30;
+    else if (nqa < -8) nqa = -8;
+    for (i = 0; i < b_lo; i++) fft_re[i] = fft_im[i] = 0;
+    for (i = b_lo; i < 128; i++) {
+      int32_t a = fx_exp2(fx_db_to_log2_amp(fft_re[i]) + 65536, nqa);
+      uint32_t rph = rnd_phase(d);
+      fft_re[i] = (int32_t)fx_rshr(fx_mul32x16(a, fx_cos(rph)), 8);
+      fft_im[i] = -(int32_t)fx_rshr(fx_mul32x16(a, fx_sin(rph)), 8);
+      if ((i & 31) == 31) FX_YIELD();
+    }
+    irfft256(fft_re, fft_im);
+    for (i = 0; i < NSAMP; i++) {
+      int32_t s0 = nqa > 0 ? fx_rshr32(fft_re[i], nqa) : nqa < 0 ? (fft_re[i] << -nqa) : fft_re[i];
+      int32_t s1 = nqa > 0 ? fx_rshr32(fft_re[i + NSAMP], nqa) : nqa < 0 ? (fft_re[i + NSAMP] << -nqa) : fft_re[i + NSAMP];
+      if (s0 > 65535) s0 = 65535; else if (s0 < -65535) s0 = -65535;
+      if (s1 > 65535) s1 = 65535; else if (s1 < -65535) s1 = -65535;
+#ifdef __TMS320C55X__
+      int32_t w0 = (int32_t)fx_rshr(fx_mul32x16(s0, fx_hann80[i]), 14);
+      int32_t w1 = (int32_t)fx_rshr(fx_mul32x16(s1, fx_hann80[NSAMP - i]), 14);
+#else
+      int32_t w0 = (s0 * (int32_t)fx_hann80[i] + 8192) >> 14;
+      int32_t w1 = (s1 * (int32_t)fx_hann80[NSAMP - i] + 8192) >> 14;
+#endif
+      y_out[i] += (int32_t)d->noise_ola[i] + w0;
+      d->noise_ola[i] = (int16_t)(w1 > 32767 ? 32767 : w1 < -32767 ? -32767 : w1);
+    }
+  } else {
+    for (i = 0; i < NSAMP; i++) {
+      y_out[i] += (int32_t)d->noise_ola[i];
+      d->noise_ola[i] = 0;
+    }
+  }
+#endif
+
+  /* ---- Fallback classic OLA when only ONE of FX_WAVETABLE / FX_IFFT_NOISE is enabled ---- */
+#if !defined(FX_WAVETABLE) || !defined(FX_IFFT_NOISE)
+  {
+#ifndef FX_WAVETABLE
+    d->ex_phase += wo * NSAMP;
+#endif
+    int32_t amax = DB(-200);
+    int has_h = 0;
+    for (h = 1; h <= L; h++) {
+      int voiced_h = vc && (vc == 1 || h < vc);
+#ifdef FX_WAVETABLE
+      /* only noise harmonics remain for classic OLA */
+      int keep = !voiced_h || A[h] < d->bg_est + BG_MARGIN;
+#else
+      /* FX_IFFT_NOISE alone: only voiced harmonics remain for classic OLA */
+      int keep = voiced_h;
+#endif
+      if (!keep) continue;
+      uint32_t b = ((uint32_t)h * wo + ((uint32_t)1 << 24)) >> 25;
+#ifdef FX_WAVETABLE
+      phi[h] = rnd_phase(d) + (vc ? ph[b] : 0u);
+#else
+      phi[h] = (uint32_t)h * d->ex_phase + ph[b];
+#ifdef FX_GLOTTAL_DISP
+      phi[h] += ((uint32_t)fx_glottal_ph[b] << 16);
+#endif
+      if (A[h] < d->bg_est + BG_MARGIN) phi[h] = rnd_phase(d);
+#endif
+      if (!has_h || A[h] > amax) amax = A[h];
+      has_h = 1;
+    }
+    int32_t l2 = has_h ? fx_db_to_log2_amp(amax) : 0;
+    int qa = 13 - (int)((l2 + 65535) >> 16);
+    if (qa > 30) qa = 30;
+#ifndef FX_SYNTH_STATE
+    int16_t bin[MAXL], re[MAXL], im[MAXL];
+#endif
+    int nb = 0;
+    if (has_h) {
+      for (h = 1; h <= L; h++) {
+        int voiced_h = vc && (vc == 1 || h < vc);
+#ifdef FX_WAVETABLE
+        int keep = !voiced_h || A[h] < d->bg_est + BG_MARGIN;
+#else
+        int keep = voiced_h;
+#endif
+        if (!keep) continue;
+        int16_t b = (int16_t)(((uint32_t)h * wo + ((uint32_t)1 << 22)) >> 23);
+        if (b > 255) b = 255;
+        int32_t a = fx_exp2(fx_db_to_log2_amp(A[h]) + 65536, qa);
+        if (nb && bin[nb - 1] == b) nb--;
+        bin[nb] = b;
+        re[nb] = (int16_t)fx_rshr(fx_mul32x16(a, fx_cos(phi[h])), 15);
+        im[nb] = (int16_t)fx_rshr(fx_mul32x16(a, fx_sin(phi[h])), 15);
+        nb++;
+      }
+    }
+#ifdef FX_ARM_DSP
+    uint32_t ri[MAXL];
+    for (i = 0; i < nb; i++) ri[i] = (uint16_t)re[i] | (uint32_t)(uint16_t)-im[i] << 16;
+#endif
+    for (i = 0; i < NSAMP - 1; i++) d->sn[i] = d->sn[i + NSAMP];
+    d->sn[NSAMP - 1] = 0;
+    fx_acc a2[2] = {0, 0};
+#ifdef FX_NARROW_MUL
+#ifdef FX_SYNTH_STATE
+    fx_acc *ab = d->ws.ab;
+#else
+    fx_acc ab[NSAMP];
+#endif
+#endif
+    for (i = 0; i < 2 * NSAMP; i++) {
+      int n = i < NSAMP - 1 ? 512 - NSAMP + 1 + i : i - (NSAMP - 1);
+      int k = i < NSAMP - 1 ? i : i - (NSAMP - 1);
+      fx_acc a;
+#if defined(FX_NARROW_MUL)
+      (void)k, (void)n, (void)a2;
+      if (i % NSAMP == 0) {
+        FX_YIELD();
+        fx_oa_block(bin, re, im, nb, (512 - NSAMP + 1 + i) & 511, NSAMP, ab);
+      }
+      a = ab[i % NSAMP];
+#elif defined(FX_ARM_DSP)
+      if (!(k & 1)) a2[0] = fx_oa_pair_ri(bin, ri, nb, n, &a2[1]);
+      a = a2[k & 1];
+#else
+      if (!(k & 1)) a2[0] = fx_oa_pair(bin, re, im, nb, n, &a2[1]);
+      a = a2[k & 1];
+#endif
+      FX_ACC_CHECK(a);
+      int32_t s4 = fx_rshr(a, qa + 11);
+      int32_t w = (int32_t)(fx_mul32x16(s4, fx_pn[i]) >> 14);
+      if (i < NSAMP - 1) d->sn[i] += w;
+      else d->sn[i] = w;
+    }
+    for (i = 0; i < NSAMP; i++) {
+      int32_t x = d->sn[i] >= 0 ? d->sn[i] >> 4 : -((-d->sn[i]) >> 4);
+      y_out[i] += x;
+    }
+  }
+#endif
+
+  FX_PROF(12, 0);
+  for (i = 0; i < NSAMP; i++) {
+    int32_t x = y_out[i];
+    out[i] = (short)(x > 32767 ? 32767 : x < -32767 ? -32767 : x);
+  }
+#else
+  /* ---- Classic Sotto 512-pt DFT bin overlap-add (bit-exact default) ---- */
   d->ex_phase += wo * NSAMP;
   for (h = 1; h <= L; h++) {
     uint32_t b = ((uint32_t)h * wo + ((uint32_t)1 << 24)) >> 25;
-    uint32_t ex = (vc && (vc == 1 || h < vc)) ? (uint32_t)h * d->ex_phase : rnd_phase(d);
-    phi[h] = ex + ph[b];
+    int voiced_h = vc && (vc == 1 || h < vc);
+#ifdef FX_SKIP_UNV_MP
+    if (!vc) {
+      phi[h] = rnd_phase(d);
+    } else
+#endif
+    {
+      uint32_t ex = voiced_h ? (uint32_t)h * d->ex_phase : rnd_phase(d);
+      phi[h] = ex + ph[b];
+#ifdef FX_GLOTTAL_DISP
+      if (voiced_h) phi[h] += ((uint32_t)fx_glottal_ph[b] << 16);
+#endif
+    }
   }
-  /* background-noise postfilter */
-  int32_t e = fx_db_power_sum(A + 1, L) - fx_log2_to_db_pow(fx_log2((uint32_t)L));
-  if (e < BG_THRESH && !vc) d->bg_est = fx_rshr((fx_acc)d->bg_est * 58982 + (fx_acc)e * 6554, 16);
   if (vc)
     for (h = 1; h <= L; h++)
       if (A[h] < d->bg_est + BG_MARGIN) phi[h] = rnd_phase(d);
@@ -437,6 +899,7 @@ static void synth(struct sotto_dec *d, uint32_t wo, int v, const int32_t *rk, in
     int32_t x = d->sn[i] >= 0 ? d->sn[i] >> 4 : -((-d->sn[i]) >> 4);   /* truncate, as (short) */
     out[i] = (short)(x > 32767 ? 32767 : x < -32767 ? -32767 : x);
   }
+#endif
 }
 
 static void synth_pair(struct sotto_dec *d, const dframe_t *p, const dframe_t *n, short *out) {
@@ -452,6 +915,20 @@ static void synth_pair(struct sotto_dec *d, const dframe_t *p, const dframe_t *n
   else if (vi) wo = (va || (V38 && !vb)) ? p->wo : q->wo;   /* interp_wo, guard in v3.8 */
   else wo = WO_UV;
   synth(d, wo, vi, rk, (p->en + q->en) >> 1, p->g[1], out + NSAMP, 1);
+}
+
+void sotto_dec_synth_raw(struct sotto_dec *d, const fx_rawframe_t *p, const fx_rawframe_t *next, short out[160]) {
+  int k;
+  const fx_rawframe_t *q = next ? next : p;
+  int32_t rk[K];
+  uint32_t wo;
+  int va = p->v[0], vi = p->v[1], vb = next ? next->v[0] : p->v[1];
+  synth(d, va ? p->wo : WO_MIN, va, p->rk, p->en, 0, out, 0);
+  for (k = 0; k < K; k++) rk[k] = (p->rk[k] + q->rk[k]) >> 1;
+  if (vi && va && vb) wo = (p->wo >> 1) + (q->wo >> 1) + (p->wo & q->wo & 1);
+  else if (vi) wo = va ? p->wo : q->wo;
+  else wo = WO_MIN;
+  synth(d, wo, vi, rk, (p->en + q->en) >> 1, 0, out + NSAMP, 1);
 }
 
 /* concealment gain, dB Q8: hold 2 frames, then 6 dB per frame, silent after 4 */

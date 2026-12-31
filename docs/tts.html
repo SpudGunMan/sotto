@@ -2,6 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <title>sotto-tts</title>
+<meta name="claude:search" content="A text-to-speech page that runs in the browser: type a sentence and hear it spoken by small sotto-tts voices, from 8 KB neural voices to sound tables. Shows the waveform, IPA words highlighted as they are spoken, and a before-and-after table comparing every generation of the synthesiser by recogniser error rate, with clips to play.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -58,7 +59,20 @@ textarea:focus-visible, button:focus-visible, input:focus-visible { outline: 2px
   border-radius: 999px; padding: 7px 12px; cursor: pointer;
 }
 .chip:hover { border-color: var(--accent); }
+.chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; align-items: end; }
+.controls .field:first-child { grid-column: 1 / -1; }
+.seg button:disabled { opacity: 0.45; cursor: not-allowed; }
+.ba { width: 100%; border-collapse: collapse; font-size: 14px; }
+.ba th, .ba td { text-align: left; padding: 8px 6px; border-top: 1px solid var(--line); vertical-align: middle; }
+.ba th { font: 500 11px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); border-top: 0; }
+.ba td.n { font: 500 13px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ba td small { display: block; color: var(--muted); font-size: 12px; }
+.ba tr.now td:first-child b::after { content: " new"; font: 500 10px var(--mono); color: var(--accent); vertical-align: super; }
+.play { font: 600 13px/1 var(--body); border: 1px solid var(--line); background: transparent; color: var(--ink); border-radius: 999px; padding: 7px 12px; cursor: pointer; white-space: nowrap; }
+.play:hover, .play.on { border-color: var(--accent); color: var(--accent); }
+.bar { height: 6px; background: var(--accent); border-radius: 3px; min-width: 2px; }
+.scroll { overflow-x: auto; }
 .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .seg button { flex: 1; font: 500 14px/1.2 var(--body); padding: 9px 8px; border: 0; background: transparent; color: var(--ink); cursor: pointer; }
 .seg button small { display: block; font: 400 11px/1.3 var(--mono); color: var(--muted); }
@@ -94,7 +108,7 @@ a { color: var(--accent); text-underline-offset: 2px; }
 <main>
   <header>
     <h1>sotto<span>-tts</span></h1>
-    <p class="lede">Type something and hear it spoken at 1,200 bit/s. Text becomes sotto 1200 superframes, 6 bytes per 40 ms, which the K6's fixed-point decoder turns into speech, all in your browser.</p>
+    <p class="lede">Type something and hear it spoken, all in your browser. <b>New:</b> neural voices of 8 and 17 KB (Micro is small enough to run on a $25 handheld, the Baofeng UV-21) that make sotto's synthesis parameters directly. The November sound tables are still here: they write sotto 1200 superframes, 6 bytes per 40 ms, for the K6's fixed-point decoder. Hear the difference in <a href="#ba">Before and after</a>.</p>
   </header>
 
   <section class="panel" aria-label="Text">
@@ -106,16 +120,18 @@ a { color: var(--accent); text-underline-offset: 2px; }
   <section class="panel" aria-label="Voice">
     <div class="controls">
       <div class="field">
-        <span class="cap">Sound table</span>
-        <div class="seg" role="group" aria-label="Sound table">
-          <button id="t0" aria-pressed="true">Diphone<small id="t0b">37 KB</small></button>
-          <button id="t1" aria-pressed="false">Robot<small id="t1b">4.1 KB</small></button>
+        <span class="cap">Voice</span>
+        <div class="seg" role="group" aria-label="Voice">
+          <button id="v2" aria-pressed="true">Micro<small id="v2b">neural 8 KB</small></button>
+          <button id="v3" aria-pressed="false">Sweet<small id="v3b">neural 17 KB</small></button>
+          <button id="v0" aria-pressed="false">Diphone<small id="t0b">37 KB</small></button>
+          <button id="v1" aria-pressed="false">Robot<small id="t1b">4.1 KB</small></button>
         </div>
       </div>
       <div class="field">
         <span class="cap">Prosody</span>
         <div class="seg" role="group" aria-label="Prosody">
-          <button id="p0" aria-pressed="true">Rules<small>84 B</small></button>
+          <button id="p0" aria-pressed="true">Rules<small id="p0b">84 B</small></button>
           <button id="p1" aria-pressed="false">Trained<small id="p1b">3.5 KB</small></button>
         </div>
       </div>
@@ -134,8 +150,8 @@ a { color: var(--accent); text-underline-offset: 2px; }
   <section class="panel" aria-label="Transmission">
     <div class="stats">
       <div class="stat"><span class="cap">Length</span><b id="s-len">–</b></div>
-      <div class="stat"><span class="cap">Superframes</span><b id="s-sf">–</b></div>
-      <div class="stat"><span class="cap">Bytes on air</span><b id="s-bytes">–</b></div>
+      <div class="stat"><span class="cap" id="s-sf-cap">Superframes</span><b id="s-sf">–</b></div>
+      <div class="stat"><span class="cap" id="s-bytes-cap">Bytes on air</span><b id="s-bytes">–</b></div>
       <div class="stat"><span class="cap">Made in</span><b id="s-ms">–</b></div>
     </div>
     <canvas id="wave" aria-label="Waveform of the decoded speech"></canvas>
@@ -144,7 +160,18 @@ a { color: var(--accent); text-underline-offset: 2px; }
     <div class="hex" id="hex" aria-label="Superframes in hex"></div>
   </section>
 
+  <section class="panel" id="ba" aria-label="Before and after">
+    <div class="cap">Before and after</div>
+    <p class="mono" style="margin:0">The same sentence from every generation of sotto-tts, and the word error rate of two speech recognisers (Parakeet / Whisper, lower is better) over 45 test sentences none of them trained on. All at 8 kHz, like a radio.</p>
+    <div class="chips" id="ba-pick"></div>
+    <div class="scroll"><table class="ba" id="ba-table">
+      <thead><tr><th>Voice</th><th>Size</th><th>Words wrong</th><th></th><th>Listen</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </section>
+
   <div class="foot">
+    <p>The neural voices (December 2026) are small convolutional networks with int8 weights, trained on hamlet to copy Kokoro's af_heart voice: phonemes in, sotto's synthesis parameters (pitch, energy, voicing, a 20-band envelope) out every 20 ms, then sotto's own fixed-point synthesiser. No sound table, no unit joins. They run in integers only (<a href="https://github.com/baitisj/sotto/tree/main/c/tts">c/tts/stts_net.c</a>), so a radio can run them: Micro says the frequency on the UV-21 Pro, with half of its 8 KB kept in the radio's SPI flash. Their front end is sotto-tts's own (rules, an 11,000-word lexicon from CMUdict, no espeak).</p>
     <p>What runs here is C compiled to WebAssembly (<span id="wsize">–</span>): English letter-to-sound rules, a small CMUdict lexicon, rules for timing and intonation (or, with Trained, duration and pitch trees learnt from Kokoro reading sentences, <span id="psize">–</span>), a unit table that stores voicing, energy and sotto codebook indices per 20 ms but never pitch, and the K6's fixed-point sotto 1200 coder and decoder. Callsigns are spoken in NATO phonetics.</p>
     <p>The diphone table holds 1,634 sound pairs cut from the Kokoro af_sarah voice reading two hours of real sentences; the robot table (4.1 KB) holds four averaged frames per phone, with start and end frames picked by the neighbouring sounds. Callsign letters, digits and "stroke" are whole words (5 KB), each cut from Sarah reading it in a short spelled list. Code: <a href="https://github.com/baitisj/sotto/tree/main/c/tts">c/tts</a>, write-up: <a href="https://github.com/baitisj/sotto/blob/main/docs/sotto-tts.md">docs/sotto-tts.md</a>, and a course on how it works: <a href="tts-course/">How sotto-tts talks</a>.</p>
   </div>
@@ -159,7 +186,8 @@ const PRESETS = [
   ["Luke 2", "Now it happened in those days, that a decree went out from Caesar Augustus that all the world should be enrolled."],
 ];
 const $ = (id) => document.getElementById(id);
-let X = null, table = 0, trained = 0, ctx = null, src = null, raf = 0, last = null;
+let X = null, table = 0, trained = 0, voice = 2, ctx = null, src = null, raf = 0, last = null;
+const neural = () => voice >= 2;
 
 const stub = () => 52;
 async function load() {
@@ -174,6 +202,8 @@ async function load() {
   $("p1b").textContent = (X.tts_prosody_bytes() / 1024).toFixed(1) + " KB";
   $("t0b").textContent = Math.round(X.tts_table_bytes(0) / 1024) + " KB";
   $("t1b").textContent = (X.tts_table_bytes(1) / 1024).toFixed(1) + " KB";
+  $("v2b").textContent = "neural " + Math.round(X.tts_voice_bytes(0) / 1024) + " KB";
+  $("v3b").textContent = "neural " + Math.round(X.tts_voice_bytes(1) / 1024) + " KB";
 }
 
 function cstr(p) {
@@ -183,11 +213,31 @@ function cstr(p) {
   return new TextDecoder().decode(m.subarray(p, e));
 }
 
-function synth() {
+function putText() {
   const text = $("text").value.replace(/[^\x20-\x7e\n]/g, " ").slice(0, X.tts_text_max() - 1);
   const enc = new TextEncoder().encode(text);
   new Uint8Array(X.memory.buffer).set(enc, X.tts_text());
   new Uint8Array(X.memory.buffer)[X.tts_text() + enc.length] = 0;
+}
+
+function synthNeural() {
+  putText();
+  const t0 = performance.now();
+  const n = X.tts_neural(voice - 2, +$("rate").value, +$("pitch").value);
+  const ms = performance.now() - t0;
+  if (n < 0) throw new Error("The neural voice couldn't read that; try other text.");
+  const pcm = new Int16Array(X.memory.buffer, X.tts_pcm(), X.tts_npcm()).slice();
+  const ipa = cstr(X.tts_neural_ipa());
+  const words = ipa.split(" ").filter(Boolean);
+  const nt = X.tts_neural_words();
+  const times = Array.from(new Float64Array(X.memory.buffer, X.tts_neural_word_times(), nt));
+  return { neural: true, n, ms, pcm, words: words.length === nt ? words : words.slice(0, nt), times,
+           ids: X.tts_neural_ids(), phones: "" };
+}
+
+function synth() {
+  if (neural()) return synthNeural();
+  putText();
   const t0 = performance.now();
   const n = X.tts_say(table, +$("rate").value, +$("pitch").value, trained);
   const ms = performance.now() - t0;
@@ -201,6 +251,27 @@ function synth() {
 
 function show(r) {
   last = r;
+  if (r.neural) {
+    $("s-len").textContent = (r.n * 0.02).toFixed(2) + " s";
+    $("s-sf-cap").textContent = "Frames (20 ms)";
+    $("s-sf").textContent = r.n.toLocaleString();
+    $("s-bytes-cap").textContent = "Phonemes";
+    $("s-bytes").textContent = r.ids.toLocaleString();
+    $("s-ms").textContent = r.ms < 10 ? r.ms.toFixed(1) + " ms" : Math.round(r.ms) + " ms";
+    $("words").replaceChildren(...r.words.map((w) => {
+      const s = document.createElement("span");
+      s.textContent = w;
+      return s;
+    }));
+    $("phones").textContent = "IPA from sotto-tts's front end, highlighted as the voice speaks";
+    $("hex").replaceChildren();
+    $("hex").hidden = true;
+    draw(-1);
+    return;
+  }
+  $("hex").hidden = false;
+  $("s-sf-cap").textContent = "Superframes";
+  $("s-bytes-cap").textContent = "Bytes on air";
   $("s-len").textContent = (r.n * 0.04).toFixed(2) + " s";
   $("s-sf").textContent = r.n.toLocaleString();
   $("s-bytes").textContent = (6 * r.n).toLocaleString();
@@ -287,12 +358,14 @@ PRESETS.forEach(([name, text]) => {
   b.onclick = () => { $("text").value = text; speak(); };
   $("presets").append(b);
 });
-[0, 1].forEach((k) => $("t" + k).onclick = () => {
-  table = k;
-  $("t0").setAttribute("aria-pressed", k === 0);
-  $("t1").setAttribute("aria-pressed", k === 1);
-  speak();
-});
+function setVoice(k) {
+  voice = k;
+  if (k < 2) table = k;
+  for (let j = 0; j < 4; j++) $("v" + j).setAttribute("aria-pressed", j === k);
+  $("p0").disabled = $("p1").disabled = neural();      // the neural voices learnt their own timing and pitch
+  $("p0b").textContent = neural() ? "learnt" : "84 B";
+}
+[0, 1, 2, 3].forEach((k) => $("v" + k).onclick = () => { setVoice(k); speak(); });
 [0, 1].forEach((k) => $("p" + k).onclick = () => {
   trained = k;
   $("p0").setAttribute("aria-pressed", k === 0);
@@ -306,6 +379,67 @@ for (const id of ["rate", "pitch"]) {
 $("speak").onclick = speak;
 $("text").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) speak(); });
 window.addEventListener("resize", () => draw(-1));
+
+// ---- before and after: clips from the native tools (c/tts/sotto_tts, stts_cli; docs/sotto-tts.md) ----
+const BA = {
+  sentences: ["Callsign", "Luke 2", "Harvard"],
+  rows: [
+    ["robot493", "Robot, first try", "2026-11-21: one averaged frame per phone", "493 B"],
+    ["robot", "Robot", "2026-11-22: four frames per phone, picked by neighbours", "4.1 KB"],
+    ["diphone", "Diphone", "2026-11-21: 1,634 sound pairs cut from Kokoro af_sarah", "37 KB"],
+    ["micro", "Micro", "2026-12-25: neural, int8, runs on the UV-21 handheld", "8 KB"],
+    ["sweet", "Sweet", "2026-12-25: neural, int8, a bigger network", "17 KB"],
+    ["kokoro", "Kokoro af_heart", "the teacher: 82 M parameters, here at 8 kHz", "88 MB"],
+  ],
+  wer: {
+    robot493: [0.533, 0.698],
+    robot: [0.305, 0.389],
+    diphone: [0.199, 0.271],
+    micro: [0.129, 0.239],
+    sweet: [0.074, 0.140],
+    kokoro: [0.040, 0.047],
+  },
+};
+let baPick = 0, baAudio = null;
+function baDraw() {
+  const tb = $("ba-table").tBodies[0];
+  const max = Math.max(...BA.rows.map(([k]) => BA.wer[k][0]));
+  tb.replaceChildren(...BA.rows.map(([k, name, note, size]) => {
+    const tr = document.createElement("tr");
+    if (k === "micro" || k === "sweet") tr.className = "now";
+    const [pk, wh] = BA.wer[k];
+    tr.innerHTML = `<td><b>${name}</b><small>${note}</small></td><td class="n">${size}</td>` +
+      `<td class="n">${Math.round(pk * 100)}% / ${Math.round(wh * 100)}%</td>` +
+      `<td style="width:22%"><div class="bar" style="width:${Math.max(2, 100 * pk / max)}%"></div></td>` +
+      `<td><button class="play" data-k="${k}">▶ Play</button></td>`;
+    return tr;
+  }));
+  tb.querySelectorAll(".play").forEach((b) => b.onclick = () => {
+    const on = b.classList.contains("on");
+    if (baAudio) baAudio.pause();
+    tb.querySelectorAll(".play").forEach((x) => { x.classList.remove("on"); x.textContent = "▶ Play"; });
+    if (on) return;
+    baAudio = new Audio(`tts-samples/ba${baPick}_${b.dataset.k}.mp3`);
+    baAudio.onended = () => { b.classList.remove("on"); b.textContent = "▶ Play"; };
+    baAudio.play();
+    b.classList.add("on");
+    b.textContent = "■ Stop";
+  });
+}
+BA.sentences.forEach((name, i) => {
+  const b = document.createElement("button");
+  b.className = "chip";
+  b.textContent = name;
+  b.setAttribute("aria-pressed", i === 0);
+  b.onclick = () => {
+    baPick = i;
+    [...$("ba-pick").children].forEach((c, j) => c.setAttribute("aria-pressed", j === i));
+    baDraw();
+  };
+  $("ba-pick").append(b);
+});
+baDraw();
+setVoice(2);
 
 load().then(() => {
   $("speak").disabled = false;

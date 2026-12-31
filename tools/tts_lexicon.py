@@ -6,6 +6,8 @@ file) of: the NATO alphabet, number words, letter names and some radio words, pl
 among the N most frequent English words (wordfreq's list) that tts.lts gets wrong.
 
     python tools/tts_lexicon.py [--top 2000]
+    python tools/tts_lexicon.py --stts     # tts/data/stts_lexicon.txt, the neural voices' list
+                                           # (tts/stts_frontend.py): the top 20,000, no extras
 
 Needs cmudict and wordfreq (pip). Prints how much of running English text the rules get
 right with and without the list.
@@ -39,8 +41,12 @@ oh hundred thousand stroke please repeat say again""".split()
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--top", type=int, default=2000)
-    ap.add_argument("--out", default=os.path.join(ROOT, "tts", "data", "lexicon.txt"))
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--stts", action="store_true", help="the neural voices' list (--top 20000)")
     a = ap.parse_args()
+    if a.stts:
+        a.top = 20000
+    a.out = a.out or os.path.join(ROOT, "tts", "data", "stts_lexicon.txt" if a.stts else "lexicon.txt")
     import cmudict, wordfreq
     d = cmudict.dict()
     want = list(F.NATO.values()) + F.DIGITS + F.TEENS + [t for t in F.TENS if t] + \
@@ -71,6 +77,9 @@ def main():
           f"{100 * (fr * ok).sum() / fr.sum():.1f}% of words exact, with the lexicon "
           f"{100 * (fr * (ok | inlex)).sum() / fr.sum():.1f}%")
     with open(a.out, "w") as f:
+        if a.stts:
+            f.write("; Neural-voice lexicon (SottoTTS front end, tts/stts_frontend.py), written by\n"
+                    "; tools/tts_lexicon.py --stts.\n")
         f.write("; sotto-tts lexicon, written by tools/tts_lexicon.py. Pronunciations from the CMU\n"
                 "; Pronouncing Dictionary, Copyright (C) 1993-2015 Carnegie Mellon University, used\n"
                 "; under its BSD-style licence (redistribution with this notice permitted).\n")

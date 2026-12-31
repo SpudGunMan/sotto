@@ -222,8 +222,31 @@ void fx_fft_bfly_grp(int32_t *ar, int32_t *ai, int32_t *br, int32_t *bi, int q, 
   if (q > 0) fx_bfly_m4_tw(ar, ai, (int)((char *)br - (char *)ar), 2 * q, fx_cs512(), 4 * step);
 }
 #else
+/* x 32767 / 2^15, rounded, with no multiply: x 32767 + 2^14 = x 2^15 + (2^14 - x), so it is
+   x + floor((2^14 - x) / 2^15), the same integer as bfly's */
+#define FX_X32767(x) ((x) + ((16384 - (x)) >> 15))
+/* W = 1 (c set) or -j: the first stages' twiddles, with no multiply. Kept out of line: inlined,
+   it moved the registers of the bfly loop below in the caller, and pi32v2-llvm 23.1.6-2 -Os
+   then put a 64-bit pair shift between an add and its add-with-carry (the carry fault; blowfang
+   radios/uv5rmini tools/pi32_lint.py refused the build) */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static void fx_bfly_w1j(int32_t *ar, int32_t *ai, int32_t *br, int32_t *bi, int cnt, int stride, int c) {
+  for (; cnt > 0; cnt--, ar += stride, ai += stride, br += stride, bi += stride) {
+    int32_t xr = c ? FX_X32767(*br) : FX_X32767(*bi);
+    int32_t xi = c ? FX_X32767(*bi) : -*br + ((16384 + *br) >> 15);   /* -br 32767 / 2^15, rounded */
+    int32_t a0 = *ar, a1 = *ai;
+    *ar = (a0 + xr + 1) >> 1; *ai = (a1 + xi + 1) >> 1;
+    *br = (a0 - xr + 1) >> 1; *bi = (a1 - xi + 1) >> 1;
+  }
+}
 void fx_fft_bfly1(int32_t *ar, int32_t *ai, int32_t *br, int32_t *bi, int cnt, int stride, int32_t cs) {
   int16_t c = (int16_t)(cs >> 16), s = (int16_t)(uint16_t)(cs & 0xFFFF);
+  if ((c == 32767 && s == 0) || (c == 0 && s == 32767)) {
+    fx_bfly_w1j(ar, ai, br, bi, cnt, stride, c);
+    return;
+  }
   for (; cnt > 0; cnt--, ar += stride, ai += stride, br += stride, bi += stride) bfly(ar, ai, br, bi, c, s);
 }
 void fx_fft_bfly_grp(int32_t *ar, int32_t *ai, int32_t *br, int32_t *bi, int q, int step) {

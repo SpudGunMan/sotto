@@ -52,6 +52,19 @@ unsigned sotto_fx_dec16_bytes(void);
 unsigned sotto_fx_lr_dec_bytes(void);      /* without its core */
 unsigned sotto_fx_lr_dec16_bytes(void);    /* with sotto 1200's decoder and its core */
 
+/* Raw-parameter synthesis (the SottoTTS neural voices, c/tts/stts_net.c): one 20 ms frame of
+   speech from a frame's pitch, energy, voicing and envelope, with the next frame for the odd
+   half's interpolation (NULL: none), no codebook and no bitstream. The same as blowfang's
+   tools/sotto_tts/sotto_synth_oracle --mode 50fps-uv50: an unvoiced half takes the lowest pitch. */
+struct sotto_dec;
+typedef struct {
+  uint32_t wo;                /* Q32 turns per sample */
+  int32_t en;                 /* dB Q8 */
+  int32_t rk[20];             /* dB Q8 */
+  int16_t v[2];               /* 0, 1 or 2 (mixed) for the two halves */
+} fx_rawframe_t;
+void sotto_dec_synth_raw(struct sotto_dec *d, const fx_rawframe_t *p, const fx_rawframe_t *next, short out[160]);
+
 /* optional per-block cycle counts (c55x/bench.c): FX_PROF(id, 1) starts block id,
    FX_PROF(id, 0) ends it */
 #ifdef FX_PROFILE

@@ -62,3 +62,84 @@ EXPORT(tts_word_times) const double *tts_word_times(int table) {
 }
 EXPORT(tts_table_bytes) int tts_table_bytes(int table) { return table ? (int)sotto_tts_robot_len : (int)sotto_tts_diphone_len; }
 EXPORT(tts_prosody_bytes) int tts_prosody_bytes(void) { return (int)sotto_tts_prosody_len; }
+
+/* ---- the neural voices (c/tts/stts_net.c): text -> phoneme ids (sotto_tts_ids, no espeak) ->
+   the network's raw frame parameters every 20 ms -> sotto's fixed-point synthesiser
+   (sotto_dec_synth_raw), the same as c/tts/stts_cli -text -pcm ---- */
+#include "../tts/stts_net.h"
+#include "../fixed/fx.h"
+struct sotto_dec *sotto_dec_create(void);
+void sotto_dec_destroy(struct sotto_dec *d);
+
+static struct sotto_tts *fe;
+static stts_t net[2];
+static int net_ok[2];
+static uint8_t ids[4096], durs[4096];
+static int nids;
+static double wtimes[1024];
+static int nwords;
+
+static void rawf(const stts_params_t *p, double pitch, fx_rawframe_t *r) {
+  double wo = p->wo * pitch;
+  if (wo < 26843546.0) wo = 26843546.0;
+  if (wo > 268435456.0) wo = 268435456.0;
+  r->wo = (uint32_t)wo, r->en = p->en, r->v[0] = p->v[0], r->v[1] = p->v[1];
+  memcpy(r->rk, p->rk, sizeof r->rk);
+}
+
+/* voice 0: Micro, 1: Sweet. rate > 1 speaks faster, pitch scales f0. Returns the 20 ms frames,
+   or -1; the speech is then in tts_pcm(), the IPA in tts_neural_ipa() and each word's start
+   (seconds) in tts_neural_word_times() */
+EXPORT(tts_neural) int tts_neural(int voice, double rate, double pitch) {
+  voice = voice ? 1 : 0;
+  if (!net_ok[voice]) {
+    if (voice ? stts_init(&net[1], sotto_tts_sweet, sotto_tts_sweet_len)
+              : stts_init(&net[0], sotto_tts_micro, sotto_tts_micro_len)) return -1;
+    net_ok[voice] = 1;
+  }
+  if (!fe && !(fe = sotto_tts_create(NULL, 0, NULL, 0))) return -1;
+  text[MAXTEXT - 1] = 0;
+  nids = sotto_tts_ids(fe, text, ids, (int)sizeof ids);
+  if (nids < 2) return -1;
+  stts_t *s = &net[voice];
+  stts_set_rate(s, (int32_t)(256.0 / (rate > 0.2 ? rate : 0.2) + 0.5));
+  static int16_t tokx[4096 * STTS_DMAX];
+  int frames = stts_start(s, ids, nids, tokx, durs);
+  nwords = 0;
+  int at = 0;
+  for (int k = 0; k < nids; k++) {         /* a word starts at a phoneme after BOS or a space */
+    int prev = k ? ids[k - 1] : -1;
+    if ((prev == 0 || prev == 2) && ids[k] >= 10 && nwords < 1024) wtimes[nwords++] = at * 0.02;
+    at += durs[k];
+  }
+  free(pcm);
+  pcm = malloc((size_t)(frames + 2) * 160 * sizeof *pcm);
+  struct sotto_dec *d = sotto_dec_create();
+  if (!pcm || !d) return free(d), -1;
+  npcm = 0;
+  int16_t o[STTS_NOUT];
+  stts_params_t p[2];
+  int have = 0, left = frames;
+  for (;;) {
+    int ok = left > 0 && stts_frame(s, o);
+    if (ok) left--, stts_params(o, &p[have & 1]);
+    if (!have && !ok) break;
+    if (have) {
+      fx_rawframe_t a, b;
+      rawf(&p[(have - 1) & 1], pitch, &a);
+      if (ok) rawf(&p[have & 1], pitch, &b);
+      sotto_dec_synth_raw(d, &a, ok ? &b : 0, pcm + npcm);
+      npcm += 160;
+      have = ok ? have + 1 : 0;
+      if (!ok) break;
+    } else have = 1;
+  }
+  sotto_dec_destroy(d);
+  return frames;
+}
+
+EXPORT(tts_neural_ipa) const char *tts_neural_ipa(void) { return fe ? sotto_tts_ipa(fe) : ""; }
+EXPORT(tts_neural_word_times) const double *tts_neural_word_times(void) { return wtimes; }
+EXPORT(tts_neural_words) int tts_neural_words(void) { return nwords; }
+EXPORT(tts_neural_ids) int tts_neural_ids(void) { return nids; }
+EXPORT(tts_voice_bytes) int tts_voice_bytes(int voice) { return voice ? (int)sotto_tts_sweet_len : (int)sotto_tts_micro_len; }

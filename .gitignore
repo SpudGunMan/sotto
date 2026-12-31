@@ -28,3 +28,4 @@ c/fixed/cm4/check*/
 c/wasm/objtts/
 c/wasm/sotto_tts.wasm
 c/tts/sotto_tts
+c/tts/stts_cli

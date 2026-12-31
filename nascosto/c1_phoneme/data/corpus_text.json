@@ -1,0 +1,51 @@
+{
+  "about": "What the eight manifest clips say. The manifest carries no labels, so the words were first taken from two offline recognizers (Parakeet TDT 0.6B v2 and Whisper small.en, neither used by C1), then checked against LibriSpeech's own text in nascosto/data/transcripts.json, which has seven of the eight and decides where they differ. Punctuation is ours. 'cutf' stands for the f of a next word that the clip breaks off in. 'say' gives CMUdict-style pronunciations for words that SottoTTS's letter rules get wrong; CMUdict's own unless marked by hand.",
+  "say": {
+    "christmases": "K R IH1 S M AH0 S IH0 Z",
+    "lucy's": "L UW1 S IY0 Z",
+    "cordial": "K AO1 R JH AH0 L",
+    "latter's": "L AE1 T ER0 Z",
+    "delicacy": "D EH1 L IH0 K AH0 S IY0",
+    "whirling": "W ER1 L IH0 NG",
+    "moribund": "M AO1 R AH0 B AH0 N D",
+    "summoning": "S AH1 M AH0 N IH0 NG",
+    "syrtis": "S ER1 T IH0 S",
+    "dorriforth": "D AO1 R IH0 F AO2 R TH",
+    "cutf": "F"
+  },
+  "say_by_hand": ["syrtis", "dorriforth", "cutf"],
+  "clips": {
+    "female_libri198": {
+      "text": "Mrs. Allen, said Catherine the next morning, will there be any harm in my calling on Miss Tilney today? I shall not be easy till I have explained everything. Go, by all means, my dear; only put on a white gown. Miss Tilney always wears white.",
+      "note": "Recognizers differ on Go/Girl and Allen/Allan (the same phones). The people are Northanger Abbey's, not Sense and Sensibility's as docs/samples/README.md says."
+    },
+    "libri_2428_m": {
+      "text": "I imagine there were several kinds of old fashioned Christmases, but it could hardly be worse than a chop in my chambers, or, horror of horrors, at the club, or my cousin Lucy's notion of what she calls the cutf",
+      "note": "Recognizers agree on every word; Whisper also hears the cut f."
+    },
+    "libri_251_m": {
+      "text": "The civilian specialists in other fields, and the Space Force people who had been holding tape lines and making sketches and snapping cameras, were all flying to Lower Syrtis to find out",
+      "note": "Both recognizers add how; LibriSpeech's text puts that word after the cut."
+    },
+    "libri_3081_f": {
+      "text": "Their greeting was cordial, and the lines on the latter's face relaxed a little as he met the still, bright eye of the man upon whose instinct and judgment so much reliance",
+      "note": "Recognizers agree on every word."
+    },
+    "libri_3536_f": {
+      "text": "Sir Edward, not wholly discouraged by the denial with which Dorriforth had, with delicacy, acquainted him, still hoped for a kind reception, and was so often at the house of Mrs. Horton, that Lord",
+      "note": "Dorriforth is the name in Inchbald's A Simple Story; the recognizers spell it two ways."
+    },
+    "libri_6313_f": {
+      "text": "Nor was his sense of security increased, when, in shifting his position, the torch fell from his grasp, the faggots scattering as they slipped down between the limbs of the tree, and whirling in ever diminishing circles until",
+      "note": "Recognizers agree but for faggot/faggots."
+    },
+    "libri_652_m": {
+      "text": "Celery and nut salad. Cut enough celery fine to measure two cups, add one cup of finely shredded or shaved cabbage, and one and one half cups of walnut meats, broken in",
+      "note": "Whisper adds a guessed last word where the clip ends."
+    },
+    "libri_777_m": {
+      "text": "When he rose painfully, the thrusting forward of a skinny groping hand, deformed by gouty swellings, suggested the effort of a moribund murderer summoning all his remaining strength for a last stab.",
+      "note": "Both recognizers write his skinny and morbid; LibriSpeech has a skinny and moribund."
+    }
+  }
+}

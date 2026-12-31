@@ -1,7 +1,8 @@
 # The harmonic-phase voice watermark (watermark/) and its browser page (docs/watermark.*). Python:
 # a synthetic-vowel round trip through the simulated FM repeater (numpy and scipy, about ten
 # seconds). C port (watermark/c): its tables match the generator, and the core library (built
-# with cc alone, no codec build) matches the Python step for step. Page: the committed
+# with cc alone, no codec build) matches the Python step for step, and libwm.so (with libsotto's
+# pitch tracker, libm only) links for ota.py's hamlet decode. Page: the committed
 # docs/watermark.wasm marks, sends and decodes a synthetic voice under node. Nothing here builds
 # the codec, so it runs only when these paths change. One path per line.
 name: Watermark
@@ -43,6 +44,11 @@ jobs:
         run: |
           make -C watermark/c
           python watermark/check_c.py
+      - name: C pitch tracker library (libsotto, libm only) for ota.py read --tracker c
+        run: |
+          make lib
+          make -C watermark/c full
+          python -c "import sys; sys.path.insert(0, 'watermark'); import ota; ota.c_tracker()"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
