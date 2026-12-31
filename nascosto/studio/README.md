@@ -29,6 +29,9 @@ Run it from the repository root (it needs `tts/` for SottoTTS's symbol table).
 receiver only knows the sender's clock to within 2.05 s, so set it to within a second when you load
 or record a take by hand; words land about 2 s off otherwise.
 
+On a short screen the four takes scroll as one column; the record button and the log stay put. A
+finished step scrolls to its result. The wheel only changes a number box or drop-down you've clicked.
+
 ## Codecs
 
 | Codec | What it runs |

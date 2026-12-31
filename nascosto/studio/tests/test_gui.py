@@ -86,7 +86,10 @@ def test_encode_send_loopback_and_decode(app, win):
     assert win.send_btn.isEnabled()                      # no radio control: Send plays to the transmitter
     win.send()
     assert wait_for(app, lambda: "send" not in win.busy and win.session.takes["received"] is not None, 15)
-    assert abs(win.starts_at.value() - 0.75) < 0.15      # 0.2 s capture lead + 0.3 s lead-in + 0.25 s pad
+    heard = win.session.takes["received"].pcm
+    onset = int(np.argmax(np.abs(heard) > 0.05)) / 16000
+    assert onset > 0.6                                   # 0.2 s capture lead + 0.3 s lead-in + 0.25 s pad
+    assert abs(win.starts_at.value() - onset) < 0.15     # wherever it landed, that's where it says
     win.decode()
     assert wait_for(app, lambda: win.session.takes["boosted"] is not None and "decode" not in win.busy)
 
@@ -203,6 +206,38 @@ def test_expected_fraction_never_claims_done():
     from nascosto.studio.gui.progress_button import expected_fraction
     f = [expected_fraction(t, 10.0) for t in range(0, 200)]
     assert f[0] == 0 and abs(f[5] - 0.45) < 1e-9 and f == sorted(f) and f[-1] < 1
+
+
+def test_takes_scroll_on_a_short_window(app, win):
+    win.resize(1000, 420)
+    pump(app, 0.1)
+    assert win.height() == 420                           # nothing keeps it taller
+    bar = win.scroll.verticalScrollBar()
+    assert bar.maximum() > 0 and bar.value() == 0
+    assert win.scroll.horizontalScrollBar().maximum() == 0
+    assert win.rec_btn.visibleRegion().boundingRect().height() == win.rec_btn.height()
+    win._show_problem("boosted", "look here")
+    pump(app, 0.1)
+    assert bar.value() == bar.maximum()
+    win.resize(1000, 1100)
+    pump(app, 0.1)
+    assert bar.maximum() == 0                            # all four fit, the log takes the rest
+
+
+def test_wheel_scrolls_past_number_boxes(app, win):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+    win.resize(1000, 420)
+    pump(app, 0.1)
+    win.scroll.ensureWidgetVisible(win.starts_at)
+    win.starts_at.setValue(3.0)
+    win.starts_at.clearFocus()
+    before = win.scroll.verticalScrollBar().value()
+    at = win.starts_at.mapTo(win, QPoint(5, 5))
+    QTest.wheelEvent(win.windowHandle(), at, QPoint(0, -120))     # through the window, as a mouse's would come
+    pump(app, 0.1)
+    assert win.starts_at.value() == 3.0
+    assert win.scroll.verticalScrollBar().value() > before
 
 
 def test_waveform_survives_bad_samples(app):
