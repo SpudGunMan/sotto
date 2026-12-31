@@ -219,9 +219,9 @@ def test_takes_scroll_on_a_short_window(app, win):
     win._show_problem("boosted", "look here")
     pump(app, 0.1)
     assert bar.value() == bar.maximum()
-    win.resize(1000, 1100)
+    win.resize(1000, 1200)
     pump(app, 0.1)
-    assert bar.maximum() == 0                            # all four fit, the log takes the rest
+    assert bar.maximum() == 0                            # they all fit, the log takes the rest
 
 
 def test_wheel_scrolls_past_number_boxes(app, win):
@@ -238,6 +238,26 @@ def test_wheel_scrolls_past_number_boxes(app, win):
     pump(app, 0.1)
     assert win.starts_at.value() == 3.0
     assert win.scroll.verticalScrollBar().value() > before
+
+
+def test_synthesizer_and_boosted_are_separate_takes(app, win, monkeypatch):
+    from nascosto.studio.codec import DecodeResult
+    got = [
+        DecodeResult(np.full(16000, 0.2, np.float32), info={"spoken": False, "whole": True}, synth=np.full(16000, 0.4, np.float32)),
+        DecodeResult(np.full(16000, 0.2, np.float32), info={"spoken": False, "whole": False}),
+    ]
+    monkeypatch.setattr(win.session.codec, "decode", lambda *_, **__: got.pop(0))
+    win.session.set_take("received", Take(np.full(16000, 0.2, np.float32)))
+    win._show_take("received")
+    win.decode_btn.click()
+    assert wait_for(app, lambda: "decode" not in win.busy)
+    assert win.session.takes["synth"].peak == pytest.approx(0.4) and win.session.takes["boosted"].peak == pytest.approx(0.2)
+    assert len(win.rows["synth"].wave.pcm) == 16000
+    assert "strong enough" in win.rows["boosted"].info.text()
+    win.decode_btn.click()                               # a second decode with nothing to say clears the first's
+    assert wait_for(app, lambda: "decode" not in win.busy)
+    assert win.session.takes["synth"] is None and not len(win.rows["synth"].wave.pcm)
+    assert "didn't arrive" in win.rows["synth"].info.text()
 
 
 def test_waveform_survives_bad_samples(app):
