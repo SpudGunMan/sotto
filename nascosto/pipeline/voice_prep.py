@@ -2,7 +2,7 @@
 
 An SSB transmitter is limited by its peaks, and the hidden signal rides at a fixed distance under the voice. Speech
 peaks 18 to 25 dB over its own mean, so without this nearly all of the transmitter goes unused, by the voice and the
-marks alike. Three gains, multiplied, all measured on the envelope of the 300 to 2700 Hz that goes on the air:
+marks alike. Three gains, multiplied, all measured on the envelope of the 300 to 2800 Hz that goes on the air:
 
     levelling    slow: brings each stretch of speech to one loudness, near or far from the microphone
     compression  syllable by syllable: loud ones down, quiet ones up
@@ -10,6 +10,10 @@ marks alike. Three gains, multiplied, all measured on the envelope of the 300 to
 
 All of it is a smooth gain on the whole voice, so harmonics keep their phases, and it comes before marking, so the
 marks are never squeezed. Pauses are not brought up: gain stops rising where there is only the room.
+
+Then everything over 2800 Hz goes, and the rumble under 100. The gain follows what the transmitter sends, so in an "s"
+it is high while most of the sound lies at 4 to 8 kHz. Left in, that peaks up to 30 dB over all the rest, and the voice
+gets what little of the sound card's range is over. The transmitter would filter it out anyway.
 finish_gain() then sets the marked audio to one peak level, whatever came in.
 """
 from __future__ import annotations
@@ -21,7 +25,8 @@ import numpy as np
 from nascosto.contracts import SAMPLE_RATE_HZ as SR
 
 MS = SR // 1000
-LOW_HZ, HIGH_HZ, EDGE_HZ = 300.0, 2700.0, 50.0
+LOW_HZ, HIGH_HZ, EDGE_HZ = 300.0, 2800.0, 50.0
+BASS_HZ = 150.0         # what is kept of the voice starts here, for transmitters set to a wide filter
 
 
 @dataclass(frozen=True)
@@ -41,10 +46,15 @@ class PrepConfig:
 
 def envelope(x: np.ndarray) -> np.ndarray:
     """What the transmitter's power follows: the size of the band-limited analytic signal."""
+    return np.abs(_band(x, LOW_HZ))
+
+
+def _band(x: np.ndarray, low_hz: float) -> np.ndarray:
+    """The analytic signal from low_hz to HIGH_HZ; its real part is x so filtered, with no delay."""
     n = len(x) + SR // 4
     f = np.fft.fftfreq(n, 1 / SR)
-    w = np.clip((f - LOW_HZ + EDGE_HZ) / EDGE_HZ, 0, 1) * np.clip((HIGH_HZ + EDGE_HZ - f) / EDGE_HZ, 0, 1)
-    return np.abs(np.fft.ifft(np.fft.fft(x, n) * 2 * w)[:len(x)])
+    w = np.clip((f - low_hz + EDGE_HZ) / EDGE_HZ, 0, 1) * np.clip((HIGH_HZ + EDGE_HZ - f) / EDGE_HZ, 0, 1)
+    return np.fft.ifft(np.fft.fft(x, n) * 2 * w)[:len(x)]
 
 
 def _hann(n: int) -> np.ndarray:
@@ -113,12 +123,13 @@ def gain_db(x: np.ndarray, cfg: PrepConfig = PrepConfig()) -> np.ndarray:
 
 
 def prepare(x: np.ndarray, cfg: PrepConfig = PrepConfig()) -> np.ndarray:
-    """The voice, compressed and levelled, as long as it was."""
+    """The voice, compressed, levelled and band-limited, as long as it was."""
     x = np.asarray(x, float)
     if len(x) < 100 * MS:
         return x
     g = gain_db(x, cfg)
-    return x * 10 ** (np.interp(np.arange(len(x)), np.arange(len(g)) * MS + MS / 2, g) / 20)
+    y = x * 10 ** (np.interp(np.arange(len(x)), np.arange(len(g)) * MS + MS / 2, g) / 20)
+    return _band(y, BASS_HZ).real
 
 
 def finish_gain(x: np.ndarray, cfg: PrepConfig = PrepConfig()) -> float:

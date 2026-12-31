@@ -158,9 +158,10 @@ def test_a_strong_signal_stays_plain_and_a_weak_one_is_spoken_to_the_end():
 def test_what_is_decoded_helps_to_read_the_rest():
     """Told a third of the bits, C5 reads the others better through a fading channel."""
     pcm = dict(C7.load_corpus())[CLIP]
-    sent = Transmitter().send(pcm, events=reference_events()[CLIP])
+    # the receiver's business, so on the signal its limits were set with: a compressed voice leaves the second reading less
+    sent = Transmitter(cfg=PipelineConfig(prep=None)).send(pcm, events=reference_events()[CLIP])
     bits = 2.0 * np.array([s.bits for s in sent.hiss]) - 1
-    z = HfSsbChannel().apply(sent.pcm, ChannelConfig(snr_db=0.0, filter_preset="ssb_crystal8", fading_profile="watterson_good",
+    z = HfSsbChannel().apply(sent.pcm, ChannelConfig(snr_db=6.0, filter_preset="ssb_crystal8", fading_profile="watterson_good",
                                                      seed=3))
     c5 = WmReceiver()
     c5.demodulate_hiss(np.asarray(z, np.float32))
@@ -175,8 +176,8 @@ def test_what_is_decoded_helps_to_read_the_rest():
 
     before = bits_of_information()
     slots = c5.reread_hiss(known)
-    # At 6 dB the compressed voice leaves too little to gain (955, 615 without voice_prep), so this is read at 0 dB
-    assert before > 450 and bits_of_information() > 1.03 * before
+    # the first reading alone now beats what the second one used to reach (526), so less is left to gain
+    assert before > 560 and bits_of_information() > 1.03 * before
     assert [s.slot_idx for s in slots] == list(range(len(known)))
 
 

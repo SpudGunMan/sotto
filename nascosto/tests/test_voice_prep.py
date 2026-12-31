@@ -43,6 +43,13 @@ def test_loud_and_quiet_speech_come_closer(corpus):
     assert abs(10 * np.log10(p[0] / p[1])) < 5
 
 
+def test_what_is_not_sent_takes_no_room(corpus):
+    """What the transmitter won't send must not use up the sound card's range."""
+    for x in corpus.values():
+        y = prepare(x)
+        assert np.abs(y).max() < 2 * envelope(y).max()
+
+
 def test_pauses_are_not_brought_up():
     rng = np.random.default_rng(1)
     t = np.arange(6 * SR) / SR
