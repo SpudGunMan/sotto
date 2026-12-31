@@ -34,6 +34,7 @@ import numpy as np
 
 from nascosto.c1_phoneme import reference_events
 from nascosto.c4_channel import HfSsbChannel
+from nascosto.c6_neural import NeuralVoice
 from nascosto.c7_eval import metrics as M
 from nascosto.c7_eval import runner as C7
 from nascosto.c7_eval.asr import get_asr
@@ -83,9 +84,10 @@ MODEH_NATS = 16         # C5's Mode H soft values, per nat
 _W: dict = {}
 
 
-def _start(asr: str, c1: str | None, other: str | None = None) -> None:
+def _start(asr: str, c1: str | None, other: str | None = None, voice: str | None = None) -> None:
     _W.update(asr=get_asr(asr), folders={"ctc": c1, "other": other}, corpus=dict(C7.load_corpus()), texts=C7.load_texts(),
               refs=reference_events(), ears={})
+    _W["voice"] = NeuralVoice(voice, threads=1) if voice else None
     _W["eval"] = SpeechQualityEvaluator(_W["asr"], wide_band_pesq=False)
 
 
@@ -190,7 +192,7 @@ def _row(kind, variant, clip, cfg, metrics, link=None, seed=0) -> dict:
 
 
 def _heard(clip, snr, fading, seed) -> list[dict]:
-    cfg, ch, rx = _channel(clip, snr, fading, CFO, seed), HfSsbChannel(), Receiver()
+    cfg, ch, rx = _channel(clip, snr, fading, CFO, seed), HfSsbChannel(), Receiver(voice=_W["voice"])
     raw = np.asarray(ch.apply(_W["corpus"][clip], cfg), np.float32)
     rows = [_row("sweep", "raw", clip, cfg, _score(clip, cfg, raw, None), seed=seed)]
     for source in SOURCES + (("other",) if _W["folders"]["other"] else ()):
@@ -252,7 +254,8 @@ def jobs(clips, snrs=SNRS, fadings=FADINGS, seeds=(0,)) -> list[tuple]:
     return out
 
 
-def run(todo, path: str, asr: str, c1: str | None, workers: int = 4, other: str | None = None) -> None:
+def run(todo, path: str, asr: str, c1: str | None, workers: int = 4, other: str | None = None,
+        voice: str | None = None) -> None:
     done = {tuple(json.loads(line)["job"]) for line in open(path)} if os.path.isfile(path) else set()
     todo = [j for j in todo if j not in done]
     # One thread each, or the workers fight over the cores and take five times as long. numpy reads this when it
@@ -260,7 +263,7 @@ def run(todo, path: str, asr: str, c1: str | None, workers: int = 4, other: str 
     for v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ.setdefault(v, "1")
     fresh = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(workers, fresh, initializer=_start, initargs=(asr, c1, other)) as pool, open(path, "a") as f:
+    with ProcessPoolExecutor(workers, fresh, initializer=_start, initargs=(asr, c1, other, voice)) as pool, open(path, "a") as f:
         left = {pool.submit(_point, j): j for j in todo}
         for k, r in enumerate(as_completed(left), 1):
             f.write(json.dumps({"job": left[r], "rows": C7.clean_json(r.result())}) + "\n")
@@ -363,6 +366,7 @@ def main(argv=None) -> None:
     ap.add_argument("--asr", default=os.environ.get("NASCOSTO_ASR", ""))
     ap.add_argument("--c1", default=os.environ.get("NASCOSTO_C1"), help="folder of C1's model (c1_phoneme/README.md)")
     ap.add_argument("--other", help="folder of another model for C1, to try it as well")
+    ap.add_argument("--voice", help="folder of the neural voice (c6_neural); without it C6's own synthesizer speaks")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--seeds", type=int, default=1)
     ap.add_argument("--report", action="store_true")
@@ -373,7 +377,7 @@ def main(argv=None) -> None:
         if not a.asr or not a.c1:
             ap.error("--asr and --c1 are needed (or NASCOSTO_ASR and NASCOSTO_C1)")
         clips = [c for c, _ in C7.load_corpus()]
-        run(jobs(clips, seeds=tuple(range(a.seeds))), path, a.asr, a.c1, a.workers, a.other)
+        run(jobs(clips, seeds=tuple(range(a.seeds))), path, a.asr, a.c1, a.workers, a.other, a.voice)
     s = summarize(load_rows(path))
     with open(os.path.join(a.out, "summary.json"), "w") as f:
         f.write(json.dumps(s, indent=1, sort_keys=True) + "\n")

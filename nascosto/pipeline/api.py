@@ -6,6 +6,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from nascosto.c6_neural import NeuralVoice
 from nascosto.c6_synth import HybridSynth
 from nascosto.c6_synth import analysis as A
 from nascosto.c7_eval.metrics import resample
@@ -56,11 +57,12 @@ def transmit(pcm: np.ndarray, sr: int = SAMPLE_RATE_HZ, *, frontend=None, events
 
 
 def receive(audio: np.ndarray, sr: int = SAMPLE_RATE_HZ, *, cfg: PipelineConfig | None = None,
-            starts_at_s: float = 0.0, synth: bool = False) -> Boosted:
+            starts_at_s: float = 0.0, synth: bool = False, voice: NeuralVoice | None = None) -> Boosted:
     """starts_at_s: where in the audio the message starts, to within 1 s. Words land 2 s off otherwise.
-    synth: make the synthetic voice even when the signal is too strong for boosted to use it."""
+    synth: make the synthetic voice even when the signal is too strong for boosted to use it.
+    voice: c6_neural.NeuralVoice(folder); keep it, loading takes a while. Without one, C6's own synthesizer speaks."""
     pcm = _mono16k(audio, sr).astype(np.float32)
-    got = Receiver(cfg, starts_at_s=starts_at_s).receive(pcm, synth=synth)
+    got = Receiver(cfg, starts_at_s=starts_at_s, voice=voice).receive(pcm, synth=synth)
     h = got.heard
     ok = [b for b in h.blocks if b.crc_ok]
     return Boosted(got.pcm, ok, got.events, h.cues, {

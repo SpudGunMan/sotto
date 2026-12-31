@@ -145,6 +145,28 @@ def test_only_a_whole_message_is_spoken():
         assert got.events == [] and np.array_equal(got.pcm, pcm)
 
 
+@pytest.mark.parametrize("snr", [0.0, 18.0])
+def test_another_voice_speaks_every_whole_message(snr):
+    """At any level. It gets the audio, the phonemes with rough times, and the tuning error; and nothing when a packet is lost."""
+    pcm, events = dict(C7.load_corpus())[CLIP], reference_events()[CLIP]
+    sent = Transmitter(cfg=PipelineConfig(block_sizes=(16,))).send(pcm, events=events)
+    pcm = np.asarray(HfSsbChannel().apply(pcm, ChannelConfig(snr_db=snr, seed=5)), np.float32)
+    cues = WmReceiver().demodulate(pcm)[1]
+    asked = []
+
+    class Voice:
+        def speak(self, pcm, events, df_hz):
+            asked.append((len(pcm), len(events), df_hz))
+            return np.full(len(pcm), 0.5, np.float32)
+
+    rx = Receiver(voice=Voice())
+    got = rx.speak(_heard(pcm, cues, sent))
+    assert asked == [(len(pcm), len(got.events), 0.0)]
+    assert got.spoken and np.all(got.pcm == 0.5) and np.all(got.synth == 0.5)
+    got = rx.speak(_heard(pcm, cues, sent, (0,)))
+    assert len(asked) == 1 and np.array_equal(got.pcm, pcm)
+
+
 def test_a_strong_signal_stays_plain_and_a_weak_one_is_spoken_to_the_end():
     pcm, events = dict(C7.load_corpus())[CLIP], reference_events()[CLIP]
     sent = Transmitter().send(pcm, events=events)
