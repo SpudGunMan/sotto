@@ -92,6 +92,11 @@ def test_pipeline_adapter(fake_pipeline):
     assert np.allclose(d.synth, speechlike() * 3)
 
 
+def test_compression_can_be_switched_off():
+    assert K.make_codec(CodecSettings(kind="auto", text="hello")).cfg.prep is not None
+    assert K.make_codec(CodecSettings(kind="auto", text="hello", prep=False)).cfg.prep is None
+
+
 def test_auto_takes_standin_for_the_pattern(fake_pipeline):
     assert isinstance(K.make_codec(CodecSettings(kind="auto", phonemes="pattern")), K.StandInCodec)
     with pytest.raises(K.CodecError):

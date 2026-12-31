@@ -51,6 +51,7 @@ class CodecSettings:
     phonemes: str = "text"               # stand-in: "text" (typed words), "c1" (C1's recognizer), "pattern" (test bytes)
     text: str = ""                       # what was said, for phonemes="text"
     c1_model_dir: str = ""               # folder of C1's model for phonemes="c1"
+    prep: bool = True                    # compress and level the voice before marking (pipeline/voice_prep.py)
     synth: bool = True                   # run C6 on receive (slowest step)
 
 

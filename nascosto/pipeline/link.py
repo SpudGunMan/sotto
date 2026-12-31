@@ -54,6 +54,8 @@ from nascosto.contracts import (
     WmSlotTx,
 )
 
+from .voice_prep import PrepConfig, finish_gain, prepare
+
 CARRIERS = (
     "both",      # Mode H and the hiss: for weak signals
     "modeh",     # Mode H alone: sounds clean, carries little
@@ -99,6 +101,7 @@ class PipelineConfig:
     whole_only: bool = True         # the synthetic voice speaks only when the whole message has arrived
     plain_above_db: float | None = 6.0      # ... and the voice's level over the noise is under this (C6's estimate, about 1 dB
     #                                         low). One choice for the whole message: a switch inside it costs words.
+    prep: PrepConfig | None = PrepConfig()  # compress and level the voice before marking (voice_prep.py)
     one_stream: bool = True         # the packets are pieces of one stream: fewer bits, no use one by one
 
     def __post_init__(self):
@@ -200,6 +203,8 @@ class Transmitter:
         packets = cfg.packets(events) if packets is None else list(packets)
 
         lifted = TrebleLift().push(pcm)
+        if cfg.prep is not None:
+            lifted = prepare(lifted, cfg.prep)
         c3 = PitchPhaseEmbedder()
         n_slots = len(pcm) // WM_SLOT_SAMPLES_16K
         mask = c3.voiced_mask(lifted)[:n_slots]
@@ -217,6 +222,9 @@ class Transmitter:
         if cfg.carriers == "modeh":
             hiss = []
         out = c3.embed(lifted, modeh, hiss=hiss)
+        if cfg.prep is not None:
+            k = finish_gain(out, cfg.prep)
+            out, lifted = out * k, lifted * k
         return Sent(out, lifted.astype(np.float32), events, packets, n_sent, used, modeh, hiss)
 
 
