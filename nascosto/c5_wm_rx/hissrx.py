@@ -71,7 +71,13 @@ class HissParams:
     phase_win = 61             # slots the carrier phase is smoothed over (about 2 s) to find the filters
     clear_peak = 4.0           # a search peak this high needs no second opinion
     doubtful = 6               # places compared by evidence when it is lower
-    noise_scale = 1.8          # a cell's assumed noise over what it really has (its own power counts as voice)
+    static_share = 0.95        # of the static's level as measured, in a cell's noise
+    voice_share = 0.38         # and of the power round it that is above the static: voice moves its tones about, and part misses
+    pause_gain = 0.6           # the hiss where nothing is heard but static, over what the sender's rule gives there: the
+    pause_level = (            # slot may as well hold faint speech. Slot power over the static's: all of it, none of it
+        1.0,
+        1.4,
+    )
     static_pct_ratio = 0.8     # the 5th percentile of slot level over the static's own level
     erase_nats = 0.0           # weaker bits are sent as erasures
 
@@ -212,7 +218,18 @@ class HissReader:
         c = (thin_cells if a.dtype == np.complex64 else cells)(a, df, start, n)
         e = np.abs(c) ** 2
         g = self._gain(y, start, n)
-        return c * g / (self.s2 + e ** 2 / (e + 3 * self.s2)), e, g
+        level = np.convolve(e.mean(1), (0.25, 0.5, 0.25), "same") / self.s2
+        lo, hi = self.p.pause_level
+        g = g * (1 - (1 - self.p.pause_gain) * np.clip((hi - level) / (hi - lo), 0, 1))[:, None]
+        return c * g / self._noise(e), e, g
+
+    def _noise(self, e: np.ndarray) -> np.ndarray:
+        """Each cell's noise power: the static, and the voice as the cell and the 8 round it have it. One cell
+        alone would take its own hiss and noise for voice whenever they add up."""
+        m = np.pad(e, 1, "edge")
+        m = m[:-2] + 2 * m[1:-1] + m[2:]
+        near = (m[:, :-2] + m[:, 1:-1] + m[:, 2:]) / 12
+        return self.p.static_share * self.s2 + self.p.voice_share * near ** 2 / (near + 3 * self.s2)
 
     def _gain(self, y, start, n):
         key = (start, n)
@@ -316,10 +333,8 @@ class HissReader:
 
     def _matched(self, c, e, g, rows, h):
         """Weighed cells as fading.fit() wants them, before the symbols: (a x / v, a^2 / v), turns and filters undone."""
-        a = g * ENERGY * np.sqrt(2 / N_TONES)
-        v = (self.s2 + e ** 2 / (e + 3 * self.s2)) / self.p.noise_scale
-        m = c * np.conj(PN[rows]) * h * (ENERGY * np.sqrt(2 / N_TONES) * self.p.noise_scale)
-        return m, np.broadcast_to(a ** 2 / v, c.shape)
+        k = ENERGY * np.sqrt(2 / N_TONES)
+        return c * np.conj(PN[rows]) * h * k, (k * g) ** 2 / self._noise(e)
 
     def _soft_bits(self, m, w, known, ch: Channel) -> np.ndarray:
         z = (2 ** 1.5 * m * np.conj(ch.gain) / (1 + w * ch.unsure))[~known].reshape(len(m), -1)     # data tones, lowest first
@@ -384,12 +399,12 @@ class HissReader:
         h = np.asarray(lock_info["h"], complex)
         n = len(g)
         self.sigma = sigma
-        self.s2 = s2 = 4 * sigma ** 2 * ENERGY + 1e-20
+        self.s2 = 4 * sigma ** 2 * ENERGY + 1e-20
         self.y, self._gains = y, {}
         a = analytic(y)
         c_raw = cells(a, df, start, n)
         e = np.abs(c_raw) ** 2
-        c = c_raw * g / (s2 + e ** 2 / (e + 3 * s2))
+        c = c_raw * g / self._noise(e)
         rows = (p0 + np.arange(n)) % PERIOD
         L, ch = self._decode_cells(c, e, g, rows, h)
         self.info = dict(lock_info, **_about(ch))
@@ -411,7 +426,7 @@ def _about(ch: Channel) -> dict:
     }
 
 
-MIN_EVIDENCE = 22.0         # nats; the best of the places looked at reaches 19 or so where there is no hiss
+MIN_EVIDENCE = 36.0         # nats: 80 takes with no hiss in them reached 30 at most, and no message was read under 43
 
 
 def has_hiss_lock(info: dict | None) -> bool:
