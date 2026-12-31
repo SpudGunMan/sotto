@@ -13,6 +13,7 @@ the bottom says what happened.
 """
 from __future__ import annotations
 
+import ctypes
 import sys
 import threading
 import time
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -94,15 +96,30 @@ class _Signals(QObject):
     done = Signal(object)
     failed = Signal(str)
     progress = Signal(str)
+    stopped = Signal()
+
+
+class Stopped(BaseException):
+    """Raised inside a job that stop() ends. Not an Exception, so no handler on the way swallows it."""
 
 
 class Job(QRunnable):
-    """fn(progress) in the thread pool; done/failed come back on the GUI thread."""
+    """fn(progress) in the thread pool; done/failed come back on the GUI thread.
 
-    def __init__(self, fn: Callable, on_done=None, on_fail=None, on_progress=None):
+    With prepare, the job can be stopped: stop() raises Stopped in its thread, which takes hold at the
+    next step of Python there, so fn needs no checks of its own. prepare() runs first and is never cut
+    short: it is for imports, which can't be tried again once they've been cut in the middle."""
+
+    def __init__(self, fn: Callable, on_done=None, on_fail=None, on_progress=None, prepare: Callable | None = None,
+                 on_stopped=None):
         super().__init__()
-        self.fn = fn
+        self.fn, self.prepare = fn, prepare
+        self._lock = threading.Lock()
+        self._thread: int | None = None          # while stop() may raise there
+        self._stop = False
         self.sig = _Signals()
+        if on_stopped:
+            self.sig.stopped.connect(on_stopped)
         if on_done:
             self.sig.done.connect(on_done)
         if on_fail:
@@ -110,10 +127,38 @@ class Job(QRunnable):
         if on_progress:
             self.sig.progress.connect(on_progress)
 
+    def stop(self) -> None:
+        with self._lock:
+            if self._stop or self.prepare is None:
+                return
+            self._stop = True
+            if self._thread is not None:
+                ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(self._thread), ctypes.py_object(Stopped))
+
+    def _work(self):
+        if self.prepare is None:
+            return self.fn(self.sig.progress.emit)
+        self.prepare()
+        with self._lock:
+            if self._stop:
+                raise Stopped
+            self._thread = threading.get_ident()
+        try:
+            return self.fn(self.sig.progress.emit)
+        finally:
+            with self._lock:
+                self._thread = None
+            if self._stop:                       # let it land here, whatever fn was doing or raising
+                for _ in range(100):
+                    time.sleep(0)
+                raise Stopped
+
     @Slot()
     def run(self):
         try:
-            r = self.fn(self.sig.progress.emit)
+            r = self._work()
+        except Stopped:
+            self.sig.stopped.emit()
         except (CodecError, SendRefused, PttError, ValueError, RuntimeError, OSError) as e:
             self.sig.failed.emit(f"{type(e).__name__}: {e}")
         except Exception as e:  # anything else: keep the window alive, show the trace
@@ -209,6 +254,8 @@ class MainWindow(QMainWindow):
         self.pool = QThreadPool.globalInstance()
         self.busy: set[str] = set()
         self._jobs: list[Job] = []
+        self._decode_job: Job | None = None
+        self._cancel_box: QMessageBox | None = None
         self._decode_t0 = 0.0
         self._decode_guess_s = 1.0               # how long decoding this take should take at pace 1
         self._cancel_get = threading.Event()
@@ -309,7 +356,8 @@ class MainWindow(QMainWindow):
         self.starts_at.valueChanged.connect(lambda v: self.rows["received"].wave.set_marker(v))
         self.decode_btn = ProgressButton("Decoding… 99%", COLORS["received"])
         self.decode_btn.setFixedWidth(self.decode_btn.sizeHint().width())      # steady while the percentage counts
-        self.decode_btn.setToolTip("Fills as decoding goes on: an estimate from the take's length and the last decode here")
+        self.decode_btn.setToolTip("Fills as decoding goes on: an estimate from the take's length and the last decode here. "
+                                   "Click it while it's decoding to cancel.")
         self.decode_btn.clicked.connect(self.decode)
         a = self.rows["received"].actions
         a.addWidget(self.rx_btn)
@@ -794,6 +842,9 @@ class MainWindow(QMainWindow):
 
     def decode(self):
         if "decode" in self.busy:
+            self._ask_cancel_decode()
+            return
+        if not self.decode_btn.isEnabled():
             return
         rx = self.session.takes["received"]
         self._decode_t0 = time.monotonic()
@@ -811,7 +862,36 @@ class MainWindow(QMainWindow):
                 self.rows["boosted"].info.setText(_info_line("boosted", _InfoOnly(r.info)))
             self.words.setText(("Words: " + r.words) if r.words else (r.phonemes or ""))
             self._show_codec()
-        self._run("decode", self.session.decode, done)
+        se = self.session
+        before = se.takes["synth"], se.takes["boosted"], se.last_decode
+
+        def stopped():
+            se.takes["synth"], se.takes["boosted"], se.last_decode = before      # not half of a new result
+            self._append_log("decoding cancelled")
+        self._decode_job = self._run("decode", se.decode, done, prepare=lambda: se.codec, on_stopped=stopped)
+
+    def _ask_cancel_decode(self):
+        """Decoding goes on while the question is up; the box closes by itself if it finishes first."""
+        if self._cancel_box is not None:
+            return
+        box = QMessageBox(QMessageBox.Icon.Question, "Cancel decoding?", "Cancel decoding this take?", parent=self)
+        yes = box.addButton("Cancel decoding", QMessageBox.ButtonRole.DestructiveRole)
+        no = box.addButton("Keep decoding", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
+        yes.clicked.connect(self._cancel_decode)
+        box.finished.connect(self._forget_cancel_box)
+        self._cancel_box = box
+        box.open()
+
+    def _forget_cancel_box(self, _=0):
+        box, self._cancel_box = self._cancel_box, None
+        if box is not None:
+            box.deleteLater()
+
+    def _cancel_decode(self):
+        if self._decode_job is not None:
+            self._decode_job.stop()
 
     def simulate(self):
         try:
@@ -962,7 +1042,7 @@ class MainWindow(QMainWindow):
         self.get_btn.setText("Cancel download" if getting else "Get the better recognizer" if old else "Get the recognizer")
         self.encode_btn.setEnabled(t["recorded"] is not None and "encode" not in self.busy and not sending)
         self.sim_btn.setEnabled(t["marked"] is not None and not sending)
-        self.decode_btn.setEnabled(t["received"] is not None and "decode" not in self.busy and not self.session.receiving)
+        self.decode_btn.setEnabled("decode" in self.busy or (t["received"] is not None and not self.session.receiving))
         self.stop_send_btn.setEnabled(sending)
         rig = not isinstance(self.session.ptt, NullPtt)
         can_send = t["marked"] is not None and not sending and (not rig or self.s.ptt.tx_enabled)
@@ -1020,9 +1100,10 @@ class MainWindow(QMainWindow):
         info.setStyleSheet("color:#c02020; font-weight:bold;")
         self._append_log(text)
 
-    def _run(self, tag: str, fn, on_done=None, on_progress=None, quiet=False):
+    def _run(self, tag: str, fn, on_done=None, on_progress=None, quiet=False, prepare=None,
+             on_stopped=None) -> Job | None:
         if tag in self.busy:
-            return
+            return None
         self.busy.add(tag)
         if tag in STEP_ROW:
             self._show_take(STEP_ROW[tag])        # clears what the last try left there
@@ -1030,10 +1111,16 @@ class MainWindow(QMainWindow):
             self.state_label.setText(f"{tag}…")
         self._refresh_buttons()
 
-        def finish(result=None, error=None):
+        def finish(result=None, error=None, stopped=False):
             self.busy.discard(tag)
             self._jobs.remove(job)
-            if error is not None:
+            if tag == "decode":
+                self._decode_job = None
+                if self._cancel_box is not None:
+                    self._cancel_box.reject()    # nothing left to cancel
+            if stopped:
+                on_stopped()
+            elif error is not None:
                 if tag in STEP_ROW:
                     self._show_problem(STEP_ROW[tag], f"{tag} failed: {error}")
                 elif not quiet:
@@ -1047,15 +1134,18 @@ class MainWindow(QMainWindow):
             self._refresh_buttons()
 
         job = Job(fn, lambda r: finish(r), lambda e: finish(error=e),
-                  on_progress or (None if quiet else (lambda m: self.state_label.setText(m))))
+                  on_progress or (None if quiet else (lambda m: self.state_label.setText(m))),
+                  prepare, lambda: finish(stopped=True))
         self._jobs.append(job)                    # keeps its signals alive until it has finished
         self.pool.start(job)
+        return job
 
     def closeEvent(self, ev):
         self.timer.stop()
         self.rig_timer.stop()
         self.session.stop_send()
         self._cancel_get.set()
+        self._cancel_decode()
         self.pool.waitForDone(3000)
         self.session.close()
         super().closeEvent(ev)

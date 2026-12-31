@@ -202,6 +202,65 @@ def test_decode_button_fills_left_to_right(app, win, monkeypatch):
     assert 0.05 < win.s.decode_pace < 1.0 and win.s.decode_pace != 0.2      # learned for next time
 
 
+def decoding(app, win, monkeypatch, go):
+    """A decode under way that finishes when go is set."""
+    from nascosto.studio.codec import DecodeResult
+
+    def slow(*_, **__):
+        while not go.is_set():
+            try:
+                time.sleep(0.01)
+            except Exception:                            # what a careless handler in the decoder would do
+                pass
+        return DecodeResult(np.full(16000, 0.4, np.float32), info={"blocks_ok": 1})
+    monkeypatch.setattr(win.session.codec, "decode", slow)
+    win.session.set_take("received", Take(np.full(16000, 0.1, np.float32)))
+    win.session.takes["boosted"] = Take(np.full(16000, 0.2, np.float32))
+    win._show_take("received")
+    win.decode_btn.click()
+    pump(app, 0.1)
+    assert win._cancel_box is None and win.decode_btn.isEnabled()
+    win.decode_btn.click()
+    assert win._cancel_box.isVisible()
+
+
+def test_cancel_decoding(app, win, monkeypatch):
+    go = threading.Event()
+    decoding(app, win, monkeypatch, go)
+    pace = win.s.decode_pace
+    box = win._cancel_box
+    assert box.defaultButton().text() == "Keep decoding"
+    box.defaultButton().click()
+    pump(app, 0.1)
+    assert win._cancel_box is None and "decode" in win.busy          # said no: still going
+    win.decode_btn.click()
+    next(b for b in win._cancel_box.buttons() if b.text() == "Cancel decoding").click()
+    assert wait_for(app, lambda: "decode" not in win.busy, 2)        # go was never set: it really stopped
+    assert win.decode_btn.text() == "Decode ▸" and win.decode_btn.isEnabled()
+    assert "decoding cancelled" in win.log.toPlainText() and "failed" not in win.log.toPlainText()
+    assert win.session.takes["boosted"].peak == pytest.approx(0.2) and win.s.decode_pace == pace
+    go.set()
+    win.decode_btn.click()                                           # and it can go again
+    assert wait_for(app, lambda: "decode" not in win.busy)
+    assert win.session.takes["boosted"].peak == pytest.approx(0.4)
+
+
+def test_question_closes_when_decoding_finishes_first(app, win, monkeypatch):
+    go = threading.Event()
+    decoding(app, win, monkeypatch, go)
+    go.set()
+    assert wait_for(app, lambda: "decode" not in win.busy)
+    assert win._cancel_box is None
+    assert win.session.takes["boosted"].peak == pytest.approx(0.4)
+
+
+def test_closing_the_window_stops_decoding(app, win, monkeypatch):
+    decoding(app, win, monkeypatch, threading.Event())
+    t = time.monotonic()
+    win.close()
+    assert time.monotonic() - t < 2
+
+
 def test_expected_fraction_never_claims_done():
     from nascosto.studio.gui.progress_button import expected_fraction
     f = [expected_fraction(t, 10.0) for t in range(0, 200)]
