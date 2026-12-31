@@ -15,6 +15,7 @@ def run(settings_path: str | None = None, backend: str | None = None) -> int:
     if backend:
         s.audio.backend = backend
     win = MainWindow(s, settings_path)
-    win.resize(1280, 760)
+    room = win.screen().availableSize()
+    win.resize(min(1280, room.width()), min(760, room.height() - 40))      # 40: the title bar
     win.show()
     return app.exec()

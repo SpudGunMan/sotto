@@ -21,7 +21,7 @@ repository:
 
 ```sh
 make                      # libsotto and the tools in c/
-make check                # C API test, table check, a v3.7 copy in build/c37, Codec 2 for c2sim, then the Python tests (needs the Python dependencies below)
+make check                # C API test, table check, a v3.7 copy in build/c37, Codec 2 for c2sim, then the Python tests (needs the Python packages below)
 sudo make install         # PREFIX=/usr/local by default; then run sudo ldconfig on Linux
 ```
 
@@ -46,7 +46,8 @@ the API and the input level the codec expects (speech near −26 dBFS).
   written by `tools/export_codebook_c.py`, `tools/export_hiss_c.py` and `tools/gen_fx_tables.py`.
   After changing a generator or its `.npz` data, run `make tables` (needs numpy and scipy) and
   commit the result; `make check-tables` (also part of `make check` and CI) fails when they
-  disagree. `make PYTHON=.venv/bin/python` picks the Python for these targets.
+  disagree. Integers must match exactly; floating-point values may differ in their last digits,
+  because ARM and x86-64 round some of them differently.
 - The library speaks one bitstream, v3.8 by default (`sotto_format()` says which): v3.6's
   8 kHz frames plus the 4-8 kHz hiss band. Its encoder is v3.10, which only picks frames
   better, so any v3.8 decoder plays them. `make clean all VARIANT=v3.7` builds the 8 kHz
@@ -61,6 +62,25 @@ the API and the input level the codec expects (speech near −26 dBFS).
   should move nothing. When a change is meant to change the sound, run
   `python tools/golden.py --update`, commit `tests/golden/`, and say in the PR what PESQ did.
 - `make distclean` also removes the Codec 2 build (`make codec2`, for the research tools). More detail is in `c/README.md`.
+
+### Python
+
+`make check` and `make tables` need the packages in `requirements.txt` (some research tools
+import more, scikit-learn for example). On Ubuntu, x86-64 or ARM (`pesq` is compiled during the install, so it needs the Python headers):
+
+```sh
+sudo apt install build-essential cmake python3-dev python3-venv
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+make check PYTHON=.venv/bin/python
+```
+
+- `PYTHON=` picks the Python for `make check`, `make tables` and `make check-tables`.
+- An old system setuptools can't build `pesq` (it fails with `install_layout`); a venv avoids it.
+- If numpy dies with `Illegal instruction` on an ARM machine, its OpenBLAS picked code for a CPU
+  feature the machine lacks. The Makefiles set `OPENBLAS_CORETYPE=ARMV8` on 64-bit ARM Linux to
+  avoid that. When you run a Python tool or `pytest` yourself, `export OPENBLAS_CORETYPE=ARMV8` first.
+- Nascosto's desktop window also needs `PySide6`.
 
 ## Contents
 
@@ -95,7 +115,7 @@ the API and the input level the codec expects (speech near −26 dBFS).
 
 - No third-party code with incompatible licenses (for example the STANAG 4591
   reference code). No Yaesu firmware or images.
-- Python dependencies: numpy, scipy, soundfile, pesq, pystoi, pytest (pesq builds under Python 3.12 in CI and 3.13 in a venv with current setuptools; an old system setuptools fails with `install_layout`).
+- Python dependencies are in `requirements.txt`; see [Python](#python) under Build libsotto.
 - Audio is stored as 16-bit FLAC. `sim/` writes it with [HamFLAC](https://github.com/baitisj/hamflac) when the `hamflac` binary is on PATH or in `$HAMFLAC`, and with soundfile otherwise.
 
 ## License

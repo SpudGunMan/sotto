@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QTabWidget,
@@ -73,6 +75,11 @@ STEP_ROW = {                             # where a step's failure shows
     "decode": "received",
     "send": "marked",
     "recognizer": "recorded",
+}
+RESULT_ROW = {                           # where its result shows
+    "encode": "marked",
+    "send": "received",
+    "decode": "boosted",
 }
 COLORS = {
     "recorded": "#3d8fe0",
@@ -140,6 +147,46 @@ class TakeRow(QGroupBox):
         lay.addLayout(self.actions)
 
 
+class VScroll(QScrollArea):
+    """Scrolls `inner` up and down. It asks for all of inner's height, and takes less when there is less."""
+
+    def __init__(self, inner: QWidget, parent=None):
+        super().__init__(parent)
+        self.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setWidgetResizable(True)
+        self.setWidget(inner)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.setMinimumHeight(120)
+        inner.installEventFilter(self)
+
+    def _bar(self) -> int:
+        return self.verticalScrollBar().sizeHint().width()
+
+    def sizeHint(self):
+        inner = self.widget()
+        h = inner.minimumSizeHint()
+        if inner.hasHeightForWidth():            # wrapped lines under a take make it taller
+            h.setHeight(max(h.height(), inner.heightForWidth(self.viewport().width())))
+        h.setWidth(h.width() + self._bar())
+        return h
+
+    def minimumSizeHint(self):
+        h = super().minimumSizeHint()
+        h.setWidth(self.widget().minimumSizeHint().width() + self._bar())
+        return h
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Type.LayoutRequest:
+            self.updateGeometry()
+        return super().eventFilter(obj, ev)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.updateGeometry()
+
+
 class Bridge(QObject):
     """Session log lines from any thread to the GUI thread."""
     line = Signal(str)
@@ -171,6 +218,8 @@ class MainWindow(QMainWindow):
         self._play_obj = None
         self._loading = True
         self._build()
+        for box in self.findChildren(QAbstractSpinBox) + self.findChildren(QComboBox):
+            box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)      # not by the wheel: see QApplicationFilter
         self._load_settings_into_widgets()
         self._loading = False
         self._check_recognizer()
@@ -193,6 +242,9 @@ class MainWindow(QMainWindow):
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.addLayout(self._build_record_bar())
+        stack = QWidget()
+        sl = QVBoxLayout(stack)
+        sl.setContentsMargins(0, 0, 0, 0)
         self.rows = {
             "recorded": TakeRow("recorded", "1. Recorded voice"),
             "marked": TakeRow("marked", "2. Encoded (marked) audio: what goes to the transmitter"),
@@ -203,7 +255,9 @@ class MainWindow(QMainWindow):
             row.play.clicked.connect(lambda _=False, k=key: self.toggle_play(k))
             row.save.clicked.connect(lambda _=False, k=key: self.save_take(k))
             row.load.clicked.connect(lambda _=False, k=key: self.load_take(k))
-            rl.addWidget(row)
+            sl.addWidget(row)
+        self.scroll = VScroll(stack)
+        rl.addWidget(self.scroll)
         self.rows["marked"].load.setEnabled(False)
         self.rows["boosted"].load.setEnabled(False)
 
@@ -306,10 +360,13 @@ class MainWindow(QMainWindow):
     def _build_settings(self):
         tabs = QTabWidget()
         tabs.setMinimumWidth(330)
-        tabs.addTab(self._tab_audio(), "Audio")
-        tabs.addTab(self._tab_radio(), "Radio")
-        tabs.addTab(self._tab_codec(), "Codec")
-        tabs.addTab(self._tab_channel(), "Channel")
+        for page, name in (
+            (self._tab_audio(), "Audio"),
+            (self._tab_radio(), "Radio"),
+            (self._tab_codec(), "Codec"),
+            (self._tab_channel(), "Channel"),
+        ):
+            tabs.addTab(VScroll(page), name)     # so a tall tab doesn't keep the window tall
         return tabs
 
     def _tab_audio(self):
@@ -761,6 +818,7 @@ class MainWindow(QMainWindow):
         self._loading = False
         self._show_take("received")
         self._show_take("boosted")
+        QTimer.singleShot(0, lambda: self._reveal("received"))
 
     def send(self):
         if "send" in self.busy:
@@ -870,6 +928,10 @@ class MainWindow(QMainWindow):
             row.wave.set_marker(self.starts_at.value() if t is not None else None)
         self._refresh_buttons()
 
+    def _reveal(self, key: str):
+        """Scroll to a take that has something new."""
+        self.scroll.ensureWidgetVisible(self.rows[key], 0, 0)
+
     def _show_codec(self):
         cod = self.session._codec
         if cod is not None:
@@ -943,6 +1005,7 @@ class MainWindow(QMainWindow):
 
     def _show_problem(self, key: str, text: str):
         """Beside the step that failed, as well as in the log."""
+        QTimer.singleShot(0, lambda: self._reveal(key))
         info = self.rows[key].info
         info.setText("⚠ " + text.splitlines()[0])
         info.setStyleSheet("color:#c02020; font-weight:bold;")
@@ -968,6 +1031,8 @@ class MainWindow(QMainWindow):
                     self._append_log(f"{tag} failed: {error}")
             elif on_done is not None:
                 on_done(result)
+                if tag in RESULT_ROW:
+                    QTimer.singleShot(0, lambda: self._reveal(RESULT_ROW[tag]))   # once it's laid out
             if not quiet:
                 self.state_label.setText("idle")
             self._refresh_buttons()
@@ -988,7 +1053,8 @@ class MainWindow(QMainWindow):
 
 
 class QApplicationFilter(QObject):
-    """Space held anywhere outside a text box: push to record."""
+    """Space held anywhere outside a text box: push to record. And the wheel scrolls past number
+    boxes and drop-downs, instead of changing whichever one the pointer lands on."""
 
     def __init__(self, win: MainWindow):
         super().__init__(win)
@@ -1005,6 +1071,12 @@ class QApplicationFilter(QObject):
 
     def eventFilter(self, obj, ev):
         t = ev.type()
+        if t == QEvent.Type.Wheel:
+            w = obj if isinstance(obj, (QAbstractSpinBox, QComboBox)) else obj.parent()
+            if isinstance(w, (QAbstractSpinBox, QComboBox)) and w.window() is self.win and not w.hasFocus():
+                ev.ignore()                      # goes on to the scrolling area around it
+                return True
+            return False
         if t in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and ev.key() == Qt.Key.Key_Space:
             from PySide6.QtWidgets import QApplication
             focus = QApplication.focusWidget()
