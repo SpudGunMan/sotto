@@ -112,7 +112,7 @@ $\text{STOI} \ge 0.78$ stays a long-term target. The limit is the underlying voc
 phonemes: sotto's parametric sinusoidal synthesiser scores STOI 0.85 resynthesising *clean* speech
 from clean parameters, and 0.77 with clean oracle cues at 0 dB, while C6 reaches about 0.63 with
 noisy cues. A neural vocoder in place of (or after) the sinusoidal synthesiser may lead to better
-results. Measurements: `nascosto/c6_synth/README.md`.
+results. Measurements: `nascosto/c6_synth/README.md`. It did: with `nascosto/c6_neural/`, STOI is 0.77 at 0 dB.
 
 ---
 

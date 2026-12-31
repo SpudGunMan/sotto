@@ -37,6 +37,7 @@ from nascosto.c3_wm_tx import PitchPhaseEmbedder, TrebleLift
 from nascosto.c3_wm_tx.hiss import PERIOD
 from nascosto.c5_wm_rx import WmReceiver
 from nascosto.c5_wm_rx.hissrx import has_hiss_lock
+from nascosto.c6_neural import NeuralVoice
 from nascosto.c6_synth import C6Config, HybridSynth
 from nascosto.c6_synth import align as AL
 from nascosto.c6_synth import analysis as A
@@ -309,11 +310,14 @@ class Received:
 
 
 class Receiver:
-    def __init__(self, cfg: PipelineConfig | None = None, c6: C6Config | None = None, starts_at_s: float = 0.0):
+    def __init__(self, cfg: PipelineConfig | None = None, c6: C6Config | None = None, starts_at_s: float = 0.0,
+                 voice: NeuralVoice | None = None):
         """starts_at_s: about where in the audio the message starts. C5 finds the place itself, but only to
-        within a multiple of 2.05 s, so this has to be right to 1 s."""
+        within a multiple of 2.05 s, so this has to be right to 1 s.
+        voice: speaks in place of C6's own synthesizer, much better. Its networks are a download, so C6 is the default."""
         self.cfg = cfg or PipelineConfig()
         self.starts_at_s = starts_at_s
+        self.voice = voice
         self.codec = self.cfg.codec()
         self.fec = self.cfg.interleaved_fec() if self.cfg.interleaved else self.cfg.fec()
         self.c6 = replace(c6 or C6Config(), rx_align="off")     # timed_events has done it
@@ -357,7 +361,8 @@ class Receiver:
         """runs, or events that are already timed, stand in for what C2 decoded: how the bench tells one part's
         losses from another's.
         Without them, and with whole_only, a message with a piece missing leaves the audio as it was heard. So does a
-        strong signal, but then the events are there to show, and synth asks for the voice to be made anyway."""
+        strong signal, but then the events are there to show, and synth asks for the voice to be made anyway. The neural
+        voice speaks at any level: it is clearer than the received audio even at 9 dB."""
         whole_only = self.cfg.whole_only and self.cfg.interleaved
         if events is None and runs is None and whole_only and not heard.whole:
             return Received(np.asarray(heard.pcm, np.float32), [], heard, False)
@@ -366,7 +371,7 @@ class Receiver:
             events = timed_events(runs_from_blocks(heard.blocks) if runs is None else runs, self.codec, heard.cues, n10,
                                   heard.shift_ms)
         c6 = self.c6
-        if whole_only and events and self.cfg.plain_above_db is not None:
+        if whole_only and events and self.cfg.plain_above_db is not None and self.voice is None:
             if self._level(heard, events) >= self.cfg.plain_above_db:
                 alone = self._voice(self.c6, events, heard)[1] if synth else None
                 return Received(np.asarray(heard.pcm, np.float32), list(events), heard, False, alone)
@@ -374,9 +379,11 @@ class Receiver:
         pcm, alone = self._voice(c6, events, heard)
         return Received(pcm, list(events), heard, True, alone if events else None)
 
-    @staticmethod
-    def _voice(c6: C6Config, events: Sequence[PhonemeEvent], heard: Heard) -> tuple[np.ndarray, np.ndarray]:
-        """What C6 makes of it, and its synthesizer's part by itself."""
+    def _voice(self, c6: C6Config, events: Sequence[PhonemeEvent], heard: Heard) -> tuple[np.ndarray, np.ndarray]:
+        """What the voice makes of it, and its synthesizer's part by itself."""
+        if self.voice is not None and events:
+            pcm = self.voice.speak(heard.pcm, events, heard.df_hz)
+            return pcm, pcm
         s = HybridSynth(c6)
         pcm = s.reconstruct(events, heard.cues, heard.pcm)
         return pcm, np.asarray(s.last["syn"], np.float32)

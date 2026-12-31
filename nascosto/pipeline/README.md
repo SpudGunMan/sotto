@@ -9,20 +9,22 @@ from nascosto.pipeline import receive, transmit
 
 tx = transmit(pcm, frontend=SpeechFrontend(open_recognizer("path/to/model")))      # tx.marked, tx.payload, tx.events, tx.info
 rx = receive(heard)                                                         # rx.boosted, rx.blocks, rx.events, rx.cues, rx.info
+rx = receive(heard, voice=NeuralVoice("path/to/nascosto-voice"))            # the neural voice, from nascosto.c6_neural
 ```
 
 `link.py` has the same in steps, with every part open to a stand-in.
 
 ## Results in short
 
-- **It now works below 0 dB.** At -3 dB word errors are 26%, where plain SSB has 79%, and 6 of 8 messages arrive whole. At -6 dB nothing gets through.
-- **In mild fading** they are 32% at 0 dB, 15% at 3 dB and 13% at 6 dB, where plain SSB has 72%, 44% and 37%. Over four sets of noise at 3 dB: 21%, against 48%.
-- **What did it, this round:** the receiver follows how the channel moves by fitting it, not by smoothing, learns from the data as well, and judges the voice
-  round each hidden tone better. It also searches the whole take for the hidden signal, and tells a found one from a chance likeness far better. The sender
-  is unchanged.
-- **The synthetic voice speaks only when it helps:** when the whole message arrived, and the voice is less than about 6 dB over the noise. Then it speaks to the
-  end. Otherwise the listener hears plain SSB.
-- **M2 is met, for the first time,** and so is M4's half about fading. M4's gain is not: 0.6 dB where 3 is asked. See below why that can't be read well from one set of recordings.
+- **With the neural voice** ([c6_neural](../c6_neural/README.md)) **M3 and M4 are met, for the first time.** M2 was already. Word errors are 18% at
+  0 dB and 8% at 3 dB, where plain SSB has 48% and 20%. The gain at 15% word errors is 5.9 dB, where M4 asks 3.
+- **In mild fading** they are 32% at 0 dB, 9% at 3 dB and 8% at 6 dB, where plain SSB has 72%, 44% and 37%.
+- **At -3 dB** they are 24%, where plain SSB has 79%, and 6 of 8 messages arrive whole. At -6 dB nothing gets through.
+- **The new voice sounds like the talker, not like a synthesizer.** STOI at 0 dB is 0.75 with everything real, where C6's own voice and plain SSB have about 0.55.
+- **It speaks whenever the whole message arrived.** Otherwise the listener hears plain SSB. C6's own voice, which `receive` uses when it gets no other, also
+  stays silent when the voice is more than about 6 dB over the noise.
+- **M1 still fails:** with the hiss the marked voice sounds noisier to an ordinary receiver.
+- The neural voice needs a 105 MB download and onnxruntime.
 
 ## Compression and levelling before marking
 
@@ -58,48 +60,55 @@ Word errors of the marked voice as an ordinary receiver hears it, 20 Hz off tune
 
 ## Gates
 
+With the neural voice. With C6's own, M3 fails on STOI (0.64) and M4 on gain (0.6 dB).
+
 | Gate | Asked | Measured | |
 |---|---|---|---|
 | M1, Mode H alone | PESQ drop 0.25, STOI 0.015, words 0.5%, PAPR 0.5 dB | **0.36**, 0.006, -0.4%, -0.5 dB | fail |
 | M1, with the hiss | the same | **1.74**, **0.033**, 0.0%, -0.1 dB | fail |
 | M2, link at 0 dB | 10% of blocks lost, tuning within 1.5 Hz, no false blocks | 6% (one message of 16), 0.02 Hz, none | pass |
-| M3, perfect phonemes | 4 dB gain, STOI 0.72 at 0 dB | over 15 dB, **0.64** | fail, on STOI |
-| M4, everything real | 3 dB gain; 20% word errors at 3 dB in mild fading | **0.6 dB**; 15% | fail, on gain |
+| M3, perfect phonemes | 4 dB gain, STOI 0.72 at 0 dB | 11.2 dB, 0.77 | pass |
+| M4, everything real | 3 dB gain; 20% word errors at 3 dB in mild fading | 5.9 dB; 9% | pass |
 
 - M1 is held against the voice with its treble lifted, as C3's own gate is. So Mode H misses M1 without the hiss too.
-- M3's gain is a lower bound: the boosted voice meets 15% at every level tried. Its STOI limit is C6's vocoder (SPEC.md section 4).
 - M2 heard no false block in 16 plain clips. That is far too few to show 1 in 10,000. It counts blocks, and a message is now
   one block.
-- M4's gain is read where each curve crosses 15%. The boosted curve lies flat along that line, so one word moves the crossing by decibels. The round before it
-  read 4.5 dB, now 0.6: at 6 dB the same 8 messages arrived whole both times, and the voice that spoke them scored 13.4% then and
-  15.1% now. Read at 25%, where both curves are steep, the gain is 5 dB.
-- M4's fading half is met on the set of noise the gate is read from. Three more sets gave 16%, 20% and 33%, so the mean of all four, 21%, is still just over.
+- M4's gain is read where each curve crosses 15%. C6's own voice lies flat along that line, so one word moved its crossing by decibels. The neural voice
+  crosses it steeply, near 1 dB.
+- M4's fading half is read from one set of noise. With C6's own voice, three more sets gave 16%, 20% and 33% where the gate's gave 15%, because some sets
+  lose more messages. The neural voice hasn't been measured on those.
 
 ## Word errors, one real part at a time
 
-Percent, 8 human clips, crystal filter, 50 Hz off tune, no fading.
+Percent, 8 human clips, crystal filter, 50 Hz off tune, no fading. The neural voice speaks, except where C6's own is named.
 
 | | -9 dB | -6 | -3 | 0 | 3 | 6 | 9 | 12 | 15 |
 |---|---|---|---|---|---|---|---|---|---|
 | plain SSB | 98 | 93 | 79 | 48 | 20 | 17 | 10 | 9 | 8 |
 | marked, ordinary receiver | 99 | 93 | 81 | 47 | 25 | 14 | 9 | 9 | 9 |
-| perfect phonemes and times (M3) | 10 | 9 | 10 | 9 | 8 | 7 | 8 | 9 | 9 |
-| the same, packed by WordCodec | 8 | 9 | 11 | 11 | 9 | 11 | 10 | 9 | 9 |
-| real recognizer, nothing lost | 11 | 13 | 12 | 12 | 13 | 15 | 13 | 9 | 8 |
-| perfect phonemes, real link | 99 | 93 | 35 | 22 | 9 | 11 | 10 | 9 | 9 |
-| **all real (M4)** | 99 | 91 | 26 | 20 | 13 | 15 | 13 | 9 | 8 |
-| the same the round before | 99 | 91 | 26 | 22 | 13 | 13 | 14 | 9 | 8 |
+| perfect phonemes and times (M3) | 22 | 16 | 14 | 8 | 7 | 7 | 4 | 4 | 4 |
+| the same, packed by WordCodec | 23 | 15 | 12 | 8 | 7 | 6 | 4 | 4 | 5 |
+| real recognizer, nothing lost | 27 | 17 | 14 | 10 | 8 | 8 | 5 | 5 | 6 |
+| the same, C6's own voice | 11 | 13 | 12 | 12 | 13 | 15 | 13 | 9 | 8 |
+| perfect phonemes, real link | 99 | 93 | 34 | 18 | 7 | 6 | 4 | 4 | 5 |
+| **all real (M4)** | 99 | 91 | 24 | 18 | 8 | 8 | 5 | 5 | 6 |
+| the same, C6's own voice | 99 | 91 | 26 | 20 | 13 | 15 | 13 | 9 | 8 |
 
 Mild fading (`watterson_good`):
 
 | | -9 dB | -6 | -3 | 0 | 3 | 6 | 9 | 12 | 15 |
 |---|---|---|---|---|---|---|---|---|---|
 | plain SSB | 96 | 94 | 82 | 72 | 44 | 37 | 19 | 11 | 9 |
-| real recognizer, nothing lost | 9 | 9 | 9 | 11 | 15 | 13 | 14 | 11 | 11 |
-| perfect phonemes, real link | 99 | 94 | 62 | 33 | 11 | 8 | 11 | 11 | 12 |
-| **all real (M4)** | 88 | 96 | 69 | 32 | 15 | 13 | 14 | 11 | 11 |
-| the same the round before | 98 | 96 | 77 | 38 | 27 | 29 | 17 | 11 | 11 |
+| real recognizer, nothing lost | 26 | 23 | 20 | 14 | 9 | 8 | 4 | 8 | 4 |
+| the same, C6's own voice | 9 | 9 | 9 | 11 | 15 | 13 | 14 | 11 | 11 |
+| perfect phonemes, real link | 99 | 94 | 63 | 29 | 9 | 9 | 3 | 7 | 5 |
+| **all real (M4)** | 89 | 96 | 70 | 32 | 9 | 8 | 4 | 8 | 4 |
+| the same, C6's own voice | 88 | 96 | 69 | 32 | 15 | 13 | 14 | 11 | 11 |
 
+- **Under -3 dB C6's own voice is the better one,** if the message arrives: it needs nothing from the audio but pitch and loudness. Today no message arrives
+  there without compression. With it, they do (above), and the levels meant there are at the same peak power: C4 then has the voice about 8 dB higher.
+- **With compression before marking** (`voice_prep.py`, which these tables don't have), messages delivered, the neural voice gets 13% at -3 dB, 8% at 0 dB
+  and 7% in fading at 3 dB, at the same mean power.
 - **How far to trust these:** one recording a point, about 290 words. Differences under 5 to 10 points may be chance.
 - The recognizer that scores them (Parakeet) sometimes writes nothing at all for a clip. `measured.json` also has the
   figures with such clips heard again in halves; the order stays.
@@ -182,12 +191,13 @@ Nothing lost, a third set of recordings, by C6's estimate of the voice's level o
 
 ## What to do next
 
-1. **A better reading of M4.** Eight clips and one recording a point leave 5 to 10 points to chance, and its gain far more. Several sets of noise, and a gain
-   read at 25% word errors, where both curves are steep, would settle it.
+1. **A better reading of M4.** Eight clips and one recording a point leave 5 to 10 points to chance. Several sets of noise would settle it.
 2. **Fades longer than the message.** Nothing the receiver does can bring back what never arrived. The message would have to go on after the voice, or be
    sent again.
 3. **Below -3 dB** the message would have to be a third of its size, or be sent for longer than the voice lasts.
-4. **Smaller messages still:** a neural word predictor saves about 15% more and needs a 135 MB model at both ends (`c1_phoneme/README.md`).
+4. **Smaller messages still.** The words are about 85% of a message, at 9.3 bits each. Measured on the test sentences: a small language model in place of the
+   trigram makes them 14% (SmolLM2-135M) to 19% (SmolLM2-360M) smaller. It takes hundreds of MB and exactly the same arithmetic at both ends. Letting the
+   receiver's own recognizer guess first saves nothing at 0 dB and below.
 
 ## How it is joined
 
@@ -195,7 +205,7 @@ Nothing lost, a third set of recordings, by C6's estimate of the voice's level o
   (`c2_fec/interleave.py`).
 - `Receiver` reads the hiss again (`WmReceiver.reread_hiss`, `InterleavedFec.decode_again`) up to 3 times while packets are missing, with what
   the repeats of each coded bit, or the packets found so far, say was sent.
-- `Receiver` speaks only when `Heard.whole` and the signal is weak (`plain_above_db`); `rx.info["whole"]` and `rx.info["spoken"]` say so. `PipelineConfig(one_stream=False, whole_only=False)` gives back packets that
+- `Receiver` speaks only when `Heard.whole` and, with C6's own voice, the signal is weak (`plain_above_db`); `rx.info["whole"]` and `rx.info["spoken"]` say so. `PipelineConfig(one_stream=False, whole_only=False)` gives back packets that
   stand alone, where a lost one costs only its own words.
 - With packets that stand alone, C2 doesn't report which it missed. The gaps between slots tell, and each unbroken run of packets is lined up
   with the voice by itself. C6 fills the gaps with the analog voice.
@@ -208,7 +218,7 @@ Nothing lost, a third set of recordings, by C6's estimate of the voice's level o
 ```sh
 python -m pytest -q nascosto/tests/test_e2e_gates.py                    # a minute
 python -m pytest -q -n auto --dist loadgroup nascosto/tests             # everything, 4 minutes on 4 cores (pip install pytest-xdist)
-python -m nascosto.pipeline.sweep OUT --asr parakeet:DIR --c1 DIR       # all of the above, 70 minutes on 4 cores
+python -m nascosto.pipeline.sweep OUT --asr parakeet:DIR --c1 DIR --voice DIR    # all of the above, 70 minutes on 4 cores
 NASCOSTO_SWEEP=OUT python -m pytest nascosto/tests/test_e2e_gates.py -k milestone    # hold M1 to M4 against it
 ```
 

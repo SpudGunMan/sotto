@@ -3,6 +3,8 @@
 `HybridSynth().reconstruct(events, cues, pcm_rx)` (the frozen `HybridSynth` protocol) turns decoded
 phonemes, C5's 10 ms analog cues and the received SSB audio into boosted 16 kHz speech.
 
+[`c6_neural`](../c6_neural/README.md) is a neural voice for the same job. It sounds better and needs a download.
+
 | file | what |
 | --- | --- |
 | `synth.py` | `HybridSynth`, `C6Config`: fusion, synthesis, analog switch |
