@@ -193,6 +193,7 @@ class LoopbackBackend(AudioBackend):
                 return None
             return _LoopCapture(src, on_block, self.realtime)
         self.air.clear()
+        self.air.floor(BLOCK)            # its first call loads scipy: done late, sent audio landed up to 0.5 s early
         return _LoopCapture(lambda: self.air.take(self.realtime), on_block, self.realtime)
 
     def play(self, device: Device | None, pcm: np.ndarray, gain_db: float = 0.0) -> Playback:
