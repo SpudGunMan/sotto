@@ -211,7 +211,9 @@ this one finds both, and which of the pattern's 64 rows comes first, from the au
    hiss 16 dB under the voice, so the quietest slots are nearly static.
 2. **Cells.** Every symbol correlated with its tone's window (as C3), each cell weighed as C3
    weighs it: by how loud the hiss probably is there (C3's `expected_gain`, the sender's loudness
-   rule applied to the level that came in) over the static plus whatever voice is in the cell.
+   rule applied to the level that came in) over the static plus the voice there. Unlike C3's reader, this one takes the voice's level
+   from the cell and the 8 round it: a cell that is judged by its own power alone loses weight whenever hiss and noise add up in it.
+   It also expects less hiss where only static is heard.
    Without that weighting the known cells hardly stand out from the voice.
 3. **Slot start, pattern row and tuning.** Over the loudest 12 s (6 s until 2026-12-31: a fade can last that long),
    from audio thinned to a quarter of its rate, for tuning errors 7 Hz apart
@@ -225,9 +227,8 @@ this one finds both, and which of the pattern's 64 rows comes first, from the au
 4. **Fine start and tuning.** 8-sample steps around the winner, the tuning from a long FFT.
 5. **Which place is right.** Unless the winner stands out clearly (`clear_peak`), the best 6 places are each refined and
    read as in step 6, and the one with the most evidence wins. **Evidence** is how much better its known cells are
-   explained by a hiss through a slowly moving channel than by noise, in nats. Eight doubtful takes: 26 to 61 at the right place, 14 to 19 at
-   the wrong one the sums had picked. It also says whether there is a hiss at all (`has_hiss_lock`, 24 nats): 40 takes without one, plain speech and
-   static, reached 20 at most.
+   explained by a hiss through a slowly moving channel than by noise, in nats. It also says whether there is a hiss at all (`has_hiss_lock`, 36 nats): 80 takes without one, plain speech and
+   static, reached 30 at most, and no message was read with less than 43.
 6. **Filters, channel, soft bits.** One delay and one bend for the clip, as C3's reader. Then the channel as it moves over time and tones
    (`fading.py`): a sum of slowly turning, slightly delayed copies of a steady channel, 50 to 200 numbers in all, fitted to the known
    cells. How fast it moves, how far the paths are apart and how loud the hiss is are picked by evidence too, so a steady channel is averaged over the whole take and a
@@ -235,14 +236,15 @@ this one finds both, and which of the pattern's 64 rows comes first, from the au
 7. **Again, with the data** (`reread_hiss`). Once C2 has a likely place for a message, the other places that repeat a coded bit say
    what each cell probably held, before anything is decoded. That makes most cells known ones, a little, and the channel is fitted again.
 
-What steps 6 and 7 are worth: bits of information a take, 64 takes in mild fading, told where the slots are.
+What steps 2, 6 and 7 are worth: bits of information a take, 64 takes in mild fading, told where the slots are. Each line adds to the one before.
 
 | | 0 dB | 3 dB |
 |---|---|---|
 | carrier phase smoothed over fixed stretches (before) | 359 | 541 |
 | channel fitted to the known cells | 417 | 624 |
-| and again with the repeats | 438 | 645 |
-| and again if every bit sent were known (the limit; 32 takes) | about 5% more | about 5% more |
+| voice judged by the cells round about, less hiss in pauses | 505 | 771 |
+
+Step 7 adds about 5%.
 
 `bench.evaluate_hiss()` sends Mode H and the hiss with C3's sender (random hiss bits), C4's
 crystal filters at both ends, and reads the hiss blind from the channel output cut 0 to 4,662
@@ -269,7 +271,8 @@ what a code gets that believes the int8 LLRs. Bit/s over the whole clip, pauses 
 checked (step 3); run again with that check they found them and read 17 and 14 bit/s. The rest
 of the table is from the run before it.
 
-The table is from before steps 5 to 7 were as they are now.
+The table is from before 2026-12-31, when steps 5 to 7 and the voice's level in step 2 were added. Three of its clips since: libri_3081_f reads 65 bit/s at 0 dB at its
+word and libri_251_m 78, with the voice subtracted as `demodulate_both` does; libri_6313_f 29.
 
 Mode H read beside the hiss: libri_3081_f at 0 / 3 dB, 37 Hz off tune, 27 / 37 bit/s
 (`test_mode_h_beside_the_hiss`). C3 measured Mode H dropping from 19 / 27 to 13 / 18 bit/s under

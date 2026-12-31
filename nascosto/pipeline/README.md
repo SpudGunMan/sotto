@@ -16,12 +16,13 @@ rx = receive(heard)                                                         # rx
 ## Results in short
 
 - **It now works below 0 dB.** At -3 dB word errors are 26%, where plain SSB has 79%, and 6 of 8 messages arrive whole. At -6 dB nothing gets through.
-- **In mild fading** they are 32% at 0 dB, 22% at 3 dB and 15% at 6 dB, where plain SSB has 72%, 44% and 37%.
-- **What did it, this round:** the receiver follows how the channel moves by fitting it, not by smoothing, and learns from the data as well. It also searches the whole take for the
-  hidden signal, and tells a found one from a chance likeness far better. The sender is unchanged.
+- **In mild fading** they are 32% at 0 dB, 15% at 3 dB and 13% at 6 dB, where plain SSB has 72%, 44% and 37%. Over four sets of noise at 3 dB: 21%, against 48%.
+- **What did it, this round:** the receiver follows how the channel moves by fitting it, not by smoothing, learns from the data as well, and judges the voice
+  round each hidden tone better. It also searches the whole take for the hidden signal, and tells a found one from a chance likeness far better. The sender
+  is unchanged.
 - **The synthetic voice speaks only when it helps:** when the whole message arrived, and the voice is less than about 6 dB over the noise. Then it speaks to the
   end. Otherwise the listener hears plain SSB.
-- **M4 is close:** 22% word errors in fading where 20% is allowed, and see below why its gain can't be read from one set of recordings.
+- **M2 is met, for the first time,** and so is M4's half about fading. M4's gain is not: 0.6 dB where 3 is asked. See below why that can't be read well from one set of recordings.
 
 ## Gates
 
@@ -29,17 +30,18 @@ rx = receive(heard)                                                         # rx
 |---|---|---|---|
 | M1, Mode H alone | PESQ drop 0.25, STOI 0.015, words 0.5%, PAPR 0.5 dB | **0.36**, 0.006, -0.4%, -0.5 dB | fail |
 | M1, with the hiss | the same | **1.74**, **0.033**, 0.0%, -0.1 dB | fail |
-| M2, link at 0 dB | 10% of blocks lost, tuning within 1.5 Hz, no false blocks | **12%** (one message of 8), 0.02 Hz, none | fail |
+| M2, link at 0 dB | 10% of blocks lost, tuning within 1.5 Hz, no false blocks | 6% (one message of 16), 0.02 Hz, none | pass |
 | M3, perfect phonemes | 4 dB gain, STOI 0.72 at 0 dB | over 15 dB, **0.64** | fail, on STOI |
-| M4, everything real | 3 dB gain; 20% word errors at 3 dB in mild fading | **-0.0 dB**; **22%** | fail |
+| M4, everything real | 3 dB gain; 20% word errors at 3 dB in mild fading | **0.6 dB**; 15% | fail, on gain |
 
 - M1 is held against the voice with its treble lifted, as C3's own gate is. So Mode H misses M1 without the hiss too.
 - M3's gain is a lower bound: the boosted voice meets 15% at every level tried. Its STOI limit is C6's vocoder (SPEC.md section 4).
 - M2 heard no false block in 16 plain clips. That is far too few to show 1 in 10,000. It counts blocks, and a message is now
   one block.
 - M4's gain is read where each curve crosses 15%. The boosted curve lies flat along that line, so one word moves the crossing by decibels. The round before it
-  read 4.5 dB, now -0.0: at 6 dB the same 8 messages arrived whole both times, and the voice that spoke them scored 13% then and
-  15.3% now. At 3 dB and below nothing was lost against the round before.
+  read 4.5 dB, now 0.6: at 6 dB the same 8 messages arrived whole both times, and the voice that spoke them scored 13.4% then and
+  15.1% now. Read at 25%, where both curves are steep, the gain is 5 dB.
+- M4's fading half is met on the set of noise the gate is read from. Three more sets gave 16%, 20% and 33%, so the mean of all four, 21%, is still just over.
 
 ## Word errors, one real part at a time
 
@@ -49,11 +51,11 @@ Percent, 8 human clips, crystal filter, 50 Hz off tune, no fading.
 |---|---|---|---|---|---|---|---|---|---|
 | plain SSB | 98 | 93 | 79 | 48 | 20 | 17 | 10 | 9 | 8 |
 | marked, ordinary receiver | 99 | 93 | 81 | 47 | 25 | 14 | 9 | 9 | 9 |
-| perfect phonemes and times (M3) | 10 | 9 | 8 | 8 | 9 | 8 | 8 | 9 | 9 |
-| the same, packed by WordCodec | 8 | 9 | 10 | 11 | 9 | 9 | 11 | 9 | 9 |
-| real recognizer, nothing lost | 12 | 13 | 14 | 14 | 12 | 15 | 14 | 9 | 8 |
-| perfect phonemes, real link | 99 | 93 | 36 | 22 | 9 | 9 | 11 | 9 | 9 |
-| **all real (M4)** | 99 | 91 | 26 | 21 | 12 | 15 | 14 | 9 | 8 |
+| perfect phonemes and times (M3) | 10 | 9 | 10 | 9 | 8 | 7 | 8 | 9 | 9 |
+| the same, packed by WordCodec | 8 | 9 | 11 | 11 | 9 | 11 | 10 | 9 | 9 |
+| real recognizer, nothing lost | 11 | 13 | 12 | 12 | 13 | 15 | 13 | 9 | 8 |
+| perfect phonemes, real link | 99 | 93 | 35 | 22 | 9 | 11 | 10 | 9 | 9 |
+| **all real (M4)** | 99 | 91 | 26 | 20 | 13 | 15 | 13 | 9 | 8 |
 | the same the round before | 99 | 91 | 26 | 22 | 13 | 13 | 14 | 9 | 8 |
 
 Mild fading (`watterson_good`):
@@ -61,9 +63,9 @@ Mild fading (`watterson_good`):
 | | -9 dB | -6 | -3 | 0 | 3 | 6 | 9 | 12 | 15 |
 |---|---|---|---|---|---|---|---|---|---|
 | plain SSB | 96 | 94 | 82 | 72 | 44 | 37 | 19 | 11 | 9 |
-| real recognizer, nothing lost | 10 | 10 | 10 | 10 | 14 | 15 | 14 | 11 | 11 |
-| perfect phonemes, real link | 99 | 94 | 82 | 30 | 9 | 11 | 12 | 11 | 12 |
-| **all real (M4)** | 98 | 96 | 70 | 32 | 22 | 15 | 14 | 11 | 11 |
+| real recognizer, nothing lost | 9 | 9 | 9 | 11 | 15 | 13 | 14 | 11 | 11 |
+| perfect phonemes, real link | 99 | 94 | 62 | 33 | 11 | 8 | 11 | 11 | 12 |
+| **all real (M4)** | 88 | 96 | 69 | 32 | 15 | 13 | 14 | 11 | 11 |
 | the same the round before | 98 | 96 | 77 | 38 | 27 | 29 | 17 | 11 | 11 |
 
 - **How far to trust these:** one recording a point, about 290 words. Differences under 5 to 10 points may be chance.
@@ -84,33 +86,32 @@ Mild fading:
 
 | | -3 dB | 0 | 3 | 6 | 9 | 12 | 15 |
 |---|---|---|---|---|---|---|---|
-| real recognizer | 2 | 6 | 7 | 7 | 8 | 8 | 8 |
+| real recognizer | 2 | 6 | 8 | 8 | 8 | 8 | 8 |
 | the round before | 1 | 5 | 6 | 4 | 7 | 8 | 8 |
-| perfect phonemes | 1 | 6 | 8 | 8 | 8 | 8 | 8 |
+| perfect phonemes | 3 | 6 | 8 | 8 | 8 | 8 | 8 |
 
 - Asked and sent: 32 bit/s.
 - No wrong packet in 288 messages.
 
 **Fading, this round.** 64 recorded takes in mild fading, at 0 and 3 dB: 31 came through whole before. Told where the hiss was, 37 did, so 6 were lost
-only in finding it; the rest because the receiver didn't know the channel well enough. Whole messages:
+only in finding it; most of the rest because the receiver didn't know the channel and the noise well enough. Whole messages:
 
 | | 0 dB, of 32 | 3 dB, of 32 |
 |---|---|---|
 | the round before | 13 | 18 |
 | the same, told where the hiss is | 16 | 21 |
-| **now, told nothing** | 21 | 25 |
+| **now, told nothing** | 25 | 29 |
 
-And on recordings that were used for nothing else:
+The settings were picked on those 64. On recordings that were used for nothing else:
 
 | | 0 dB, of 16 | 3 dB, of 16 | faster fading (`watterson_mod`), 3 dB, of 8 | the same at 6 dB, of 8 |
 |---|---|---|---|---|
 | the round before | 7 | 11 | 5 | 6 |
-| **now** | 10 | 14 | 7 | 7 |
+| **now** | 10 | 14 | 7 | 8 |
 
-- How it works is in `c5_wm_rx/README.md`, "The hiss", steps 5 to 7.
-- Without fading nothing changes: 11 of 16 at -3 dB and 14 of 16 at 0 dB, as before.
-- Of the 7 still lost at 3 dB, 6 lie in a fade nearly from beginning to end: they would carry only 260 to 390 bits with the channel
-  known exactly, and a message needs about 400. Four of the 7 are one voice, libri_6313_f, whose hiss is hardest to read.
+- How it works is in `c5_wm_rx/README.md`, "The hiss", steps 2 and 5 to 7.
+- Without fading little changes: 12 of 16 at -3 dB, 11 the round before.
+- What is still lost at 3 dB mostly lies in a fade nearly from beginning to end.
 
 **One long block, the round before.** Tried on 40 recorded transmissions that aren't among those above. Whole messages of 8:
 
