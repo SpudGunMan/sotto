@@ -18,10 +18,11 @@ is. This one finds both, and which of the pattern's 64 rows comes first, from th
    windows; an FFT over slots finds the tuning left over. The strongest few are checked over the
    whole clip, and so are the neighbours a 6.25 Hz tuning error makes look alike (a tone's known
    cells come every 5 slots).
-4. **Slot start and tuning, finely**, by the same sum at the winning row.
-5. **Filters, carrier phase and soft bits**, as C3's reader: one delay and one bend for the clip from
-   the known cells, the carrier phase as it moves (smoothed over about 2 s), then cells scaled to
-   nats by how far the known cells bear the expected loudness out, times HissParams.gain.
+4. **Which place is right**, when the sums leave a doubt: each of the best few is refined, and the channel fitted to its
+   known cells (fading.py). The one whose known cells are explained best wins, and that evidence also says whether there
+   is a hiss at all.
+5. **Filters, channel and soft bits**: one delay and one bend for the clip from the known cells, then the
+   channel as it moves over time and tones, and from both each bit's soft value.
 
 SPDX-License-Identifier: MIT
 """
@@ -51,6 +52,8 @@ from nascosto.c3_wm_tx.hiss_reader import (
     expected_gain,
 )
 
+from .fading import Channel, fit
+
 F = TONES * SR / SLOT
 X = (F - 1500) / 1200
 PN = 1j ** TURNS                       # [PERIOD, N_TONES]
@@ -62,23 +65,14 @@ class HissParams:
     df_step = 7.0              # coarse tuning grid
     start_step = 64            # coarse slot start grid, samples
     fine_start_step = 8
-    acq_slots = 192            # slots (6 s) the coarse search looks at
+    acq_slots = 384            # slots (12 s) the coarse search looks at: a shorter stretch can lie wholly in a fade
     candidates = 12            # the strongest this many are checked over the whole clip
     span = 64                  # slots the known cells are added in step over while searching
-    phase_win = 61             # slots the carrier phase is smoothed over (about 2 s)
-    fading = "auto"            # "auto" | True | False: sub-band time+freq carrier phase tracking
-    fading_win_t = 41          # slots for sub-band fading time smoother
-    fading_win_f = 25          # tones for sub-band fading frequency smoother
-    fading_auto_margin = 1.02  # LOO pilot coherence ratio required to enable sub-band in "auto" mode
+    phase_win = 61             # slots the carrier phase is smoothed over (about 2 s) to find the filters
+    clear_peak = 4.0           # a search peak this high needs no second opinion
+    doubtful = 6               # places compared by evidence when it is lower
+    noise_scale = 1.8          # a cell's assumed noise over what it really has (its own power counts as voice)
     static_pct_ratio = 0.8     # the 5th percentile of slot level over the static's own level
-    gain = 1.7                 # on the LLRs after MRC LOO scaling (Bayes-optimal peak across 0-6 dB AWGN & fading)
-    reread_wins = (            # smoothers reread() picks from: slots, tones (None: all of them)
-        (61, None),
-        (41, 25),
-        (21, 25),
-        (21, 13),
-        (11, 25),
-    )
     erase_nats = 0.0           # weaker bits are sent as erasures
 
     def __init__(self, **kw):
@@ -124,6 +118,37 @@ def cells(a: np.ndarray, df: float, start: int, n: int) -> np.ndarray:
     return out
 
 
+THIN = 4                                # every start and length in the hiss is a multiple of this
+_THIN_REF = (THIN * _REF[:, ::THIN] * np.exp(2j * np.pi * 1500 * np.arange(0, SYMBOL, THIN) / SR)).astype(np.complex64)
+
+
+def thin(a: np.ndarray) -> np.ndarray:
+    """The audio round 1500 Hz at a quarter of the rate, 2 kHz to either side: all that thin_cells() needs."""
+    n = -len(a) % THIN
+    s = np.fft.fft(np.concatenate([a, np.zeros(n, a.dtype)]))
+    f = np.fft.fftfreq(len(s), 1 / SR)
+    s[(f < 1500 - SR / THIN / 2) | (f >= 1500 + SR / THIN / 2)] = 0
+    return (np.fft.ifft(s)[::THIN] * np.exp(-2j * np.pi * 1500 * THIN / SR * np.arange(len(s) // THIN))).astype(np.complex64)
+
+
+def thin_cells(b: np.ndarray, df: float, start: int, n: int) -> np.ndarray:
+    """cells() from thin() audio, many times faster. start: a multiple of THIN."""
+    start, slot, symbol = start // THIN, SLOT // THIN, SYMBOL // THIN
+    before, after = max(-start, 0), max(start + (n + 1) * slot + symbol - len(b), 0)
+    if df:
+        b = b * np.exp(-2j * np.pi * df * THIN / SR * (np.arange(len(b)) - start)).astype(np.complex64)
+    if before or after:
+        b = np.pad(b, (before, after))
+    v = np.lib.stride_tricks.sliding_window_view(b, symbol)
+    out = np.empty((n, N_TONES), np.complex64)
+    for i, s in enumerate(START // THIN):
+        at = start + before + s
+        # the 1500 Hz taken off turned on until each symbol's start
+        out[:, i] = np.ascontiguousarray(v[at:at + n * slot:slot]) @ _THIN_REF[i]
+    first = THIN * (start + START[None, :] // THIN + slot * np.arange(n)[:, None])
+    return out * np.exp(2j * np.pi * 1500 / SR * first)
+
+
 def bend(tau: float, delay: float) -> np.ndarray:
     """What undoes a delay, and a filter whose delay grows as the square of the distance from 1500 Hz."""
     return np.exp(2j * np.pi * (tau * 1200 * X ** 3 / 3 + delay * (F - 1500)))
@@ -137,7 +162,7 @@ def shapes(delays_s, taus=(0, 1.5e-3, 3e-3, 4.5e-3)) -> np.ndarray:
 
 
 # a slot start up to 32 samples out is a delay of up to 2 ms
-ACQ_SHAPES = shapes(np.arange(-32, 33, 4) / SR)
+ACQ_SHAPES = shapes(np.arange(-32, 33, 8) / SR)
 
 
 @lru_cache(maxsize=8)
@@ -182,9 +207,9 @@ class HissReader:
         self.info: dict = {}
 
     def weighed(self, a, y, df, start, n):
-        """Cells weighed as C3's reader weighs them: by how loud the hiss probably is there over the
+        """a: analytic() audio, or thin() audio for a quick look. Cells weighed as C3's reader weighs them: by how loud the hiss probably is there over the
         static plus whatever voice is in the cell. -> (weighed cells, raw cell power, expected gain)."""
-        c = cells(a, df, start, n)
+        c = (thin_cells if a.dtype == np.complex64 else cells)(a, df, start, n)
         e = np.abs(c) ** 2
         g = self._gain(y, start, n)
         return c * g / (self.s2 + e ** 2 / (e + 3 * self.s2)), e, g
@@ -197,46 +222,74 @@ class HissReader:
         return self._gains[key]
 
     def acquire(self, a: np.ndarray, n: int, df_hint: float | None = None):
-        """(slot start, pattern row of received slot 0, tuning, peak): searched over the first
-        acq_slots slots, the strongest candidates checked over the whole clip. A slot start off by up
+        """(places, peak). A place is a slot start, the pattern row of received slot 0 and a tuning: the likeliest first,
+        found in the loudest acq_slots slots and checked over the whole clip. A slot start off by up
         to half the start grid is a delay, which the filter shapes tried take care of. peak: the
-        winner's sum over the median of the 64 rows half a slot away, where nothing lines up."""
+        first place's sum over the median of the 64 rows half a slot away, where nothing lines up."""
         p = self.p
-        a = a.astype(np.complex64)      # plenty for a search, and twice as fast
         if df_hint is None:
             dfs = np.arange(-p.df_max, p.df_max + 1e-9, p.df_step)
         else:
             dfs = df_hint + np.arange(-1, 2) * p.df_step
         m = min(n, p.acq_slots)
+        at = self._loudest(n, m)        # a long take is searched where the hiss should be strongest
         cand = []
         for df in dfs:
             for st in range(0, SLOT, p.start_step):
-                q, r = pattern_search(self.weighed(a, self.y, df, st, m)[0], p.span, p.df_step / 2 + 0.5, 128,
+                q, r = pattern_search(self.weighed(a, self.y, df, st + at * SLOT, m)[0], p.span, p.df_step / 2 + 0.5, 128,
                                       shapes_=ACQ_SHAPES)
                 for k in np.argsort(q)[-2:]:
-                    cand.append((float(q[k]), st, int(k), float(df + r[k])))
+                    cand.append((float(q[k]), st, int(k - at) % PERIOD, float(df + r[k])))
         # the strongest few, checked over the whole clip
         cand.sort(reverse=True)
-        best = (-1.0, 0, 0, 0.0)
+        seen: list[tuple[float, int, int, float]] = []
         for _, st, k, df in cand[:p.candidates]:
             q, r = pattern_search(self.weighed(a, self.y, df, st, n)[0], p.span, 1.5, 256, rows0=k,
                                   shapes_=ACQ_SHAPES)
-            if q[0] > best[0]:
-                best = (float(q[0]), st, k, float(df + r[0]))
+            seen.append((float(q[0]), st, k, float(df + r[0])))
         # a tuning 6.25 Hz out with the slots 2/5 of a slot out lines the known cells up nearly as well
         # (a tone's known cells come every 5 slots), so those neighbours are checked too
-        _, st0, _, df0 = best
+        _, st0, _, df0 = max(seen)
         for k in (-2, -1, 1, 2):
             for sgn in (-1, 1):
-                st = int(round(st0 + sgn * k * SLOT * 2 / 5)) % SLOT
+                st = THIN * round((st0 + sgn * k * SLOT * 2 / 5) / THIN) % SLOT
                 q, r = pattern_search(self.weighed(a, self.y, df0 + 6.25 * k, st, n)[0], p.span, 1.5, 256,
                                       shapes_=ACQ_SHAPES)
                 j = int(np.argmax(q))
-                if q[j] > best[0]:
-                    best = (float(q[j]), st, j, float(df0 + 6.25 * k + r[j]))
-        off, _ = pattern_search(self.weighed(a, self.y, best[3], (best[1] + SLOT // 2) % SLOT, n)[0], p.span,
+                seen.append((float(q[j]), st, j, float(df0 + 6.25 * k + r[j])))
+        seen.sort(reverse=True)
+        places: list[tuple[int, int, float]] = []
+        for _, st, k, df in seen:
+            if not any(_same_place((st, k, df), x) for x in places):
+                places.append((st, k, df))
+        top, st, _, df = seen[0]
+        off, _ = pattern_search(self.weighed(a, self.y, df, (st + SLOT // 2) % SLOT, n)[0], p.span,
                                 1.5, 256, shapes_=ACQ_SHAPES)
-        return best[1], best[2], best[3], best[0] / (float(np.median(off)) + 1e-30)
+        return places, top / (float(np.median(off)) + 1e-30)
+
+    def _loudest(self, n: int, m: int) -> int:
+        """Where the m slots start whose known cells should stand out the most."""
+        if m >= n:
+            return 0
+        c, e, g = self.weighed(self._thin, self.y, 0.0, 0, n)
+        _, w = self._matched(c, e, g, np.zeros(n, int), 1.0)
+        total = np.concatenate([[0.0], np.cumsum(w.sum(1))])
+        return int(np.argmax(total[m:] - total[:-m]))
+
+    def _read_at(self, a, place, n_samples: int, n: int):
+        """The clip read at one place, refined. -> (LLRs, the channel, its cells, info)."""
+        start, p0, df = place
+        start, df = self.refine(self._thin, start, p0, df, n)
+        if start > SLOT // 2:                      # slot 0 as close to the first sample as it gets
+            start -= SLOT
+            p0 = (p0 - 1) % PERIOD
+        n = (n_samples - start - SYMBOL) // SLOT
+        rows = (p0 + np.arange(n)) % PERIOD
+        c, e, g = self.weighed(a, self.y, df, start, n)
+        tau, delay, h = self._filters(c, rows)
+        L, ch = self._decode_cells(c, e, g, rows, h)
+        return L, ch, self.seen, {"start": int(start), "pattern_row": int(p0), "df": float(df), "tau": float(tau),
+                                  "delay": float(delay), "h": h, "g": g}
 
     def refine(self, a, start, p0, df, n):
         """Slot start to fine_start_step and the tuning to a fraction of a hertz, by the band-wide sum."""
@@ -249,76 +302,52 @@ class HissReader:
                 best = (float(q[0]), int(st), float(df + r[0]))
         return best[1], best[2]
 
-    def _decode_cells(self, c: np.ndarray, e: np.ndarray, g: np.ndarray,
-                      rows: np.ndarray, h: np.ndarray):
-        """Carrier phase + local amplitude (MRC) tracking with LOO auto-selection and LLR scaling."""
+    def _filters(self, c, rows):
+        """One delay and one bend for the clip, from the known cells."""
         p = self.p
-        s2 = self.s2
+        x = np.where(KNOWN[rows], c * np.conj(PN[rows]), 0)
+        k = np.hanning(p.phase_win + 2)[1:-1]
+        return max(
+            ((t, d, bend(t, d))
+             for t in np.arange(-1, 6.1, 0.5) * 1e-3
+             for d in np.arange(-1.5, 1.51, 0.25) * 1e-3),
+            key=lambda item: np.sum(np.abs(np.convolve(x @ item[2], k, "same")[::max(p.phase_win // 4, 1)]) ** 2),
+        )
+
+    def _matched(self, c, e, g, rows, h):
+        """Weighed cells as fading.fit() wants them, before the symbols: (a x / v, a^2 / v), turns and filters undone."""
+        a = g * ENERGY * np.sqrt(2 / N_TONES)
+        v = (self.s2 + e ** 2 / (e + 3 * self.s2)) / self.p.noise_scale
+        m = c * np.conj(PN[rows]) * h * (ENERGY * np.sqrt(2 / N_TONES) * self.p.noise_scale)
+        return m, np.broadcast_to(a ** 2 / v, c.shape)
+
+    def _soft_bits(self, m, w, known, ch: Channel) -> np.ndarray:
+        z = (2 ** 1.5 * m * np.conj(ch.gain) / (1 + w * ch.unsure))[~known].reshape(len(m), -1)     # data tones, lowest first
+        out = np.stack([z.real, z.imag], -1).reshape(len(m), BITS)
+        if self.p.erase_nats:
+            out[np.abs(out) < self.p.erase_nats] = 0.0
+        return out
+
+    def _decode_cells(self, c: np.ndarray, e: np.ndarray, g: np.ndarray, rows: np.ndarray, h: np.ndarray):
+        """-> (LLRs, the channel)."""
         self.seen = (c, e, g, rows, h)
-        n = len(c)
         known = KNOWN[rows]
-        c_dn = c * np.conj(PN[rows])
-        xh = np.where(known, c_dn, 0) * h
-        amp = g * ENERGY * np.sqrt(2 / N_TONES)
-        w_exp = amp * g / (s2 + e ** 2 / (e + 3 * s2))
-        w_exp_k = np.where(known, w_exp, 0.0)
-        u, c_loo, fading_active, pilot_z = _carrier_phase_and_trust(xh, known, p)
-        # Local complex channel gain (MRC): preserves time-varying and sub-band fading amplitude
-        if fading_active:
-            w_sm, sw = _smooth_real(w_exp_k, p.fading_win_t, p.fading_win_f)
-            u_2d = u
-        else:
-            w_sm, sw = _smooth_real(w_exp_k, p.phase_win, None)
-            u_2d = u[:, None]
-        h_loc = _clip_mag(u_2d / (w_sm + 1e-20), 2.5)
-        h_loo = _clip_mag((u_2d - sw * xh) / np.maximum(w_sm - sw * w_exp_k, 1e-20), 2.5)
-        trust = float(np.sum(c_loo[known]) / (np.sum(w_exp[known]) + 1e-20))
-        num = float(np.sum((xh * np.conj(h_loo)).real[known]))
-        den = float(np.sum((np.abs(h_loo) ** 2 * w_exp)[known])) + 1e-20
-        # Shrink MRC scale smoothly when pilot evidence is weak (unmarked speech / noise)
-        mrc_scale = float(np.clip(num / den, 0.02, 2.0))
-        if pilot_z < 4.5:
-            mrc_scale = min(mrc_scale, float(np.clip(trust, 0.02, 1.5)))
-        c = c_dn * h * np.conj(h_loc) * (2 ** 1.5 * ENERGY * np.sqrt(2 / N_TONES) * mrc_scale * p.gain)
-        v = c[~known].reshape(n, -1)                                    # data tones, lowest first
-        L = np.stack([v.real, v.imag], -1).reshape(n, BITS)
-        if p.erase_nats:
-            L[np.abs(L) < p.erase_nats] = 0.0
-        self.cells, self.known = c, known
-        return L, u, trust, fading_active, pilot_z
+        m, w = self._matched(c, e, g, rows, h)
+        ch = fit(np.where(known, m, 0), np.where(known, w, 0))
+        return self._soft_bits(m, w, known, ch), ch
 
     def reread(self, bits: np.ndarray) -> np.ndarray:
-        """Read the same cells again with the data as further known cells, five times as many. bits [slots, 120]: what each
-        bit is expected to be, from -1 to 1 (0: no idea). Blocks that C2 has decoded are sure, the rest can be
-        tanh(LLR / 2). No cell helps to read itself. -> LLRs in nats, like read()."""
-        p, s2 = self.p, self.s2
+        """Read the same cells again with the data as further known cells, up to five times as many. bits [slots, 120]:
+        what each bit is expected to be, from -1 to 1 (0: no idea), by anything but the cell itself: a decoded block, or the
+        other places the same coded bit was sent in. -> LLRs in nats, like read()."""
         c, e, g, rows, h = self.seen
-        n, known = len(c), KNOWN[rows]
+        known = KNOWN[rows]
         sym = np.ones(known.shape, complex)
         b = np.asarray(bits, float).reshape(-1, 2)
         sym[~known] = (b[:, 0] + 1j * b[:, 1]) / np.sqrt(2)
-        c_dn = c * np.conj(PN[rows]) * h
-        power = np.abs(sym) ** 2
-        firm = power > 0.9
-        xh = c_dn * np.conj(sym)
-        amp = g * ENERGY * np.sqrt(2 / N_TONES)
-        w = amp * g / (s2 + e ** 2 / (e + 3 * s2)) * power
-        best = None
-        for win_t, win_f in p.reread_wins:
-            u, sw = _smooth_phase(xh, win_t, win_f)
-            u = u - sw * xh
-            score = float(np.sum((xh * np.conj(u / (np.abs(u) + 1e-20))).real[firm]))
-            if best is None or score > best[0]:
-                best = (score, win_t, win_f, u)
-        _, win_t, win_f, u = best
-        w_sm, sw = _smooth_real(w, win_t, win_f)
-        h_loo = _clip_mag(u / np.maximum(w_sm - sw * w, 1e-20), 2.5)
-        num = float(np.sum((xh * np.conj(h_loo)).real[firm]))
-        den = float(np.sum((np.abs(h_loo) ** 2 * w)[firm])) + 1e-20
-        scale = float(np.clip(num / den, 0.02, 2.0))
-        self.reread_win = (win_t, win_f)
-        v = (c_dn * np.conj(h_loo) * (2 ** 1.5 * ENERGY * np.sqrt(2 / N_TONES) * scale * p.gain))[~known].reshape(n, -1)
-        return np.stack([v.real, v.imag], -1).reshape(n, BITS)
+        m, w = self._matched(c, e, g, rows, h)
+        ms, ws = m * np.conj(sym), w * np.abs(sym) ** 2
+        return self._soft_bits(m, w, known, fit(ms, ws).without_own(ms, ws))
 
     def read(self, pcm: np.ndarray, df_hint: float | None = None):
         """-> (LLRs in nats [received slots, 120], first slot's start sample in pcm, info).
@@ -336,30 +365,12 @@ class HissReader:
         self.sigma = sigma = max(sigma, 0.04 * rms)
         self.s2 = 4 * sigma ** 2 * ENERGY + 1e-20
         self.y, self._gains = y, {}
-        start, p0, df, peak = self.acquire(a, n, df_hint)
-        start, df = self.refine(a, start, p0, df, n)
-        if start > SLOT // 2:                      # slot 0 as close to the first sample as it gets
-            start -= SLOT
-            p0 = (p0 - 1) % PERIOD
-        n = (len(y) - start - SYMBOL) // SLOT
-        rows = (p0 + np.arange(n)) % PERIOD
-        known = KNOWN[rows]
-        c, e, g = self.weighed(a, y, df, start, n)
-        x = np.where(known, c * np.conj(PN[rows]), 0)
-        # filters: one delay and one bend for the clip; then the carrier phase as it moves
-        k = np.hanning(p.phase_win + 2)[1:-1]
-        tau, delay, h = max(
-            ((t, d, bend(t, d))
-             for t in np.arange(-1, 6.1, 0.5) * 1e-3
-             for d in np.arange(-1.5, 1.51, 0.25) * 1e-3),
-            key=lambda item: np.sum(np.abs(np.convolve(x @ item[2], k, "same")[::max(p.phase_win // 4, 1)]) ** 2),
-        )
-        L, u, trust, fading_active, pilot_z = self._decode_cells(c, e, g, rows, h)
-        self.info = {"start": int(start), "pattern_row": int(p0), "df": float(df), "acq_peak": float(peak),
-                     "sigma": sigma, "trust": float(trust), "pilot_z": float(pilot_z),
-                     "fading_active": bool(fading_active),
-                     "tau": float(tau), "delay": float(delay), "h": h, "g": g, "u": u}
-        return L, int(start), self.info
+        self._thin = b = thin(a)
+        places, peak = self.acquire(b, n, df_hint)
+        ways = [self._read_at(a, x, len(y), n) for x in places[:1 if peak >= p.clear_peak else p.doubtful]]
+        L, ch, self.seen, where = max(ways, key=lambda way: way[1].evidence)
+        self.info = dict(where, acq_peak=float(peak), sigma=sigma, **_about(ch))
+        return L, self.info["start"], self.info
 
     def read_locked(self, pcm: np.ndarray, lock_info: dict):
         """Fast Pass-2 cell correlation reusing Pass 1's lock (df, start, pattern_row, sigma, g, h).
@@ -380,89 +391,32 @@ class HissReader:
         e = np.abs(c_raw) ** 2
         c = c_raw * g / (s2 + e ** 2 / (e + 3 * s2))
         rows = (p0 + np.arange(n)) % PERIOD
-        L, u, trust, fading_active, pilot_z = self._decode_cells(c, e, g, rows, h)
-        self.info = dict(lock_info)
-        self.info.update({"trust": float(trust), "pilot_z": float(pilot_z),
-                          "fading_active": bool(fading_active), "u": u})
+        L, ch = self._decode_cells(c, e, g, rows, h)
+        self.info = dict(lock_info, **_about(ch))
         return L, start, self.info
 
 
-def _clip_mag(z: np.ndarray, hi: float) -> np.ndarray:
-    mag = np.abs(z)
-    return z * (np.minimum(mag, hi) / (mag + 1e-20))
+def _same_place(x: tuple[int, int, float], y: tuple[int, int, float]) -> bool:
+    turn = PERIOD * SLOT
+    apart = ((x[0] - SLOT * x[1]) - (y[0] - SLOT * y[1])) % turn
+    return min(apart, turn - apart) <= 64 and abs(x[2] - y[2]) < 2.0
 
 
-def _smooth_real(w: np.ndarray, win_t: int, win_f: int | None) -> tuple[np.ndarray, float]:
-    """Smooth real expected pilot weights with the same kernel as _smooth_phase."""
-    kt = np.hanning(win_t + 2)[1:-1]
-    if win_f is None:
-        s = np.convolve(w.sum(1), kt, "same")[:, None]
-        self_w = float(kt[len(kt) // 2])
-    else:
-        wf = np.hanning(win_f + 2)[1:-1]
-        wt = np.stack([np.convolve(v, kt, "same") for v in w.T], 1)
-        s = np.stack([np.convolve(v, wf, "same") for v in wt])
-        self_w = float(kt[len(kt) // 2] * wf[len(wf) // 2])
-    return s, self_w
+def _about(ch: Channel) -> dict:
+    """trust: how loud the hiss is, 1 being what the sender's rule asks for. u: the channel, [slots, tones]."""
+    return {
+        "trust": float(np.sqrt(np.mean(np.abs(ch.gain) ** 2))),
+        "evidence": float(ch.evidence),
+        "u": ch.gain,
+    }
 
 
-def _smooth_phase(xh: np.ndarray, win_t: int, win_f: int | None) -> tuple[np.ndarray, float]:
-    """Smooth complex pilot correlations over time (and optionally frequency). Returns (u, self_weight)."""
-    kt = np.hanning(win_t + 2)[1:-1]
-    if win_f is None:
-        u = np.convolve(xh.sum(1), kt, "same")[:, None]
-        self_w = float(kt[len(kt) // 2])
-    else:
-        wf = np.hanning(win_f + 2)[1:-1]
-        ut = np.stack([np.convolve(v, kt, "same") for v in xh.T], 1)
-        u = np.stack([np.convolve(v, wf, "same") for v in ut])
-        self_w = float(kt[len(kt) // 2] * wf[len(wf) // 2])
-    return u, self_w
-
-
-def _pilot_z(c_loo: np.ndarray, known: np.ndarray) -> float:
-    vals = c_loo[known]
-    return float(np.sum(vals) / (np.sqrt(np.sum(vals ** 2)) + 1e-20))
-
-
-def _carrier_phase_and_trust(xh: np.ndarray, known: np.ndarray, p: HissParams):
-    """Select wideband vs sub-band carrier phase tracker via leave-one-out pilot coherence.
-    Returns (u [n] or [n, N_TONES], c_loo_real [n, N_TONES], fading_active, pilot_z)."""
-    mode = p.fading
-    if mode in (False, "none"):
-        uw, sw = _smooth_phase(xh, p.phase_win, None)
-        uw_loo = uw - sw * xh
-        cw_loo = (xh * np.conj(uw_loo / (np.abs(uw_loo) + 1e-20))).real
-        return uw[:, 0], cw_loo, False, _pilot_z(cw_loo, known)
-    if mode is True:
-        us, ss = _smooth_phase(xh, p.fading_win_t, p.fading_win_f)
-        us_loo = us - ss * xh
-        cs_loo = (xh * np.conj(us_loo / (np.abs(us_loo) + 1e-20))).real
-        return us, cs_loo, True, _pilot_z(cs_loo, known)
-    # "auto": compare out-of-sample (LOO) pilot real correlation of wideband vs sub-band
-    uw, sw = _smooth_phase(xh, p.phase_win, None)
-    uw_loo = uw - sw * xh
-    cw_loo = (xh * np.conj(uw_loo / (np.abs(uw_loo) + 1e-20))).real
-    sc_w = float(np.sum(cw_loo[known]))
-
-    us, ss = _smooth_phase(xh, p.fading_win_t, p.fading_win_f)
-    us_loo = us - ss * xh
-    cs_loo = (xh * np.conj(us_loo / (np.abs(us_loo) + 1e-20))).real
-    sc_s = float(np.sum(cs_loo[known]))
-
-    if sc_s > p.fading_auto_margin * sc_w and sc_s > 0.0:
-        return us, cs_loo, True, _pilot_z(cs_loo, known)
-    return uw[:, 0], cw_loo, False, _pilot_z(cw_loo, known)
+MIN_EVIDENCE = 22.0         # nats; the best of the places looked at reaches 19 or so where there is no hiss
 
 
 def has_hiss_lock(info: dict | None) -> bool:
-    """True when HissReader found a real hiss signal (strong acquisition peak or refined LOO pilot z-score)."""
-    if not info or "df" not in info or "start" not in info:
-        return False
-    peak = float(info.get("acq_peak", 0.0))
-    trust = float(info.get("trust", 0.0))
-    pz = float(info.get("pilot_z", 0.0))
-    return (peak >= 2.9 or (peak >= 2.35 and pz >= 6.0)) and trust > 0.05
+    """True when HissReader found a real hiss: its known cells are far better explained by one than by noise."""
+    return bool(info) and "df" in info and "start" in info and float(info.get("evidence", 0.0)) >= MIN_EVIDENCE
 
 
 def bend_phase(f: np.ndarray, tau: float, delay: float) -> np.ndarray:
@@ -474,8 +428,7 @@ def bend_phase(f: np.ndarray, tau: float, delay: float) -> np.ndarray:
 
 def reconstruct_pilots(n_samples: int, info: dict) -> np.ndarray:
     """Reconstruct the 15 known hiss pilot tones per slot in the received audio."""
-    trust = float(np.clip(info.get("trust", 0.0), 0.0, 1.5))
-    if trust <= 0.0 or not all(k in info for k in ("g", "u", "h", "start", "pattern_row", "df")):
+    if not all(k in info for k in ("g", "u", "h", "start", "pattern_row", "df")):
         return np.zeros(n_samples, float)
     start = int(info["start"])
     p0 = int(info["pattern_row"])
@@ -488,10 +441,7 @@ def reconstruct_pilots(n_samples: int, info: dict) -> np.ndarray:
         return np.zeros(n_samples, float)
     rows = (p0 + np.arange(n_slots)) % PERIOD
     known = KNOWN[rows]                                             # [n_slots, N_TONES]
-    u_unit = u / (np.abs(u) + 1e-20)                                # [n_slots] or [n_slots, N_TONES]
-    if u_unit.ndim == 1:
-        u_unit = u_unit[:, None]
-    amp = (trust * np.sqrt(2.0 / N_TONES)) * g * PN[rows] * np.conj(h)[None, :] * u_unit
+    amp = np.sqrt(2.0 / N_TONES) * g * PN[rows] * np.conj(h)[None, :] * u
     pad_l = max(0, -start)
     need = pad_l + start + n_slots * SLOT + SYMBOL
     buf_len = max(pad_l + n_samples, need)

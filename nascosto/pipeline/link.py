@@ -94,7 +94,7 @@ class PipelineConfig:
         4,
     )
     mixed_spans: tuple[int, ...] = InterleaveConfig.spans       # for interleaved groups; spans is for blocks on their own
-    rereads: int = 3                # how often the hiss is read again with what has been decoded, while packets are missing
+    rereads: int = 3                # how often the hiss is read again, while packets are missing, with what C2 knows of the bits
     min_block_info: float = 0.0     # packets that would get less are held back; 0 sends all, as whole_only needs
     whole_only: bool = True         # the synthetic voice speaks only when the whole message has arrived
     plain_above_db: float | None = 6.0      # ... and the voice's level over the noise is under this (C6's estimate, about 1 dB
@@ -318,10 +318,13 @@ class Receiver:
                 blocks = self.fec.decode_hiss(hiss, modeh, row)
                 if self.cfg.interleaved:
                     for _ in range(self.cfg.rereads):
-                        if not blocks or self.fec.last_whole:
-                            break
                         n = len(blocks)
-                        hiss = c5.reread_hiss(self.fec.sent_bits(len(hiss))[:, :HISS_SLOT_BITS])
+                        if self.fec.last_whole:
+                            break
+                        expected = self.fec.expected_bits(hiss, modeh, row)[:len(hiss), :HISS_SLOT_BITS]
+                        if not expected.any():
+                            break
+                        hiss = c5.reread_hiss(expected)
                         blocks = self.fec.decode_again(hiss, modeh, row)
                         if len(blocks) == n:
                             break
