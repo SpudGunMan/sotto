@@ -23,13 +23,13 @@ Run it from the repository root (it needs `tts/` for SottoTTS's symbol table).
 | Send | `Send` keys the radio (with rigctld), waits the lead-in, plays the marked audio to the transmitter device, waits the tail and unkeys. Escape or `Stop sending` cuts it short. |
 | Receive | `Receive` records the receiver device until you click it again. With "Record the receiver while sending" (Audio tab) every Send records the receiver too, and fills in where the message starts. |
 | Simulate | `Simulate channel ▸` puts the marked audio through C4's HF channel (Channel tab) straight into Received, with no audio devices. |
-| Decode | `Decode ▸` (Ctrl+D) reads the received audio and rebuilds the voice. The button fills from left to right as it goes: an estimate from the take's length and how long the last decode took on this computer, so it slows near the end when a take needs longer. The words that arrived show under the boosted take: `·` between packets, `…` for a lost one, `/phones/` for a word that was spelled out. |
+| Decode | `Decode ▸` (Ctrl+D) reads the received audio and rebuilds the voice. The button fills from left to right as it goes: an estimate from the take's length and how long the last decode took on this computer, so it slows near the end when a take needs longer. It gives two takes. **4a** is the synthesizer by itself: the voice rebuilt from the hidden words, with none of the received audio mixed in. **4b** is the boosted result: what the pipeline judges best to listen to. On a weak signal that is the synthesizer's voice, so 4a and 4b sound nearly the same; on a strong one, or when part of the message is missing, it is the received audio as it came. The two are never mixed at once, because that is harder to understand than either alone. The line under 4b says which it is. The words that arrived show under 4b: `·` between packets, `…` for a lost one, `/phones/` for a word that was spelled out. |
 
 "Message starts at" next to Receive is where the sender's take begins in the received audio. The
 receiver only knows the sender's clock to within 2.05 s, so set it to within a second when you load
 or record a take by hand; words land about 2 s off otherwise.
 
-On a short screen the four takes scroll as one column; the record button and the log stay put. A
+On a short screen the takes scroll as one column; the record button and the log stay put. A
 finished step scrolls to its result. The wheel only changes a number box or drop-down you've clicked.
 
 ## Codecs

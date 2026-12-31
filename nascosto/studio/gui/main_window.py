@@ -1,12 +1,12 @@
 """Nascosto Studio's main window. SPDX-License-Identifier: MIT
 
-Left: settings tabs (Audio, Radio, Codec, Channel). Right, top to bottom, the four takes, each with
+Left: settings tabs (Audio, Radio, Codec, Channel). Right, top to bottom, the takes, each with
 its waveform and the step that makes the next one:
 
     Recorded  [hold to record]  -> Encode
     Marked                      -> Send (keys the radio) / Simulate
     Received  [receive]         -> Decode
-    Boosted
+    Synthesizer only, and Boosted
 
 Space held anywhere outside a text box records too. Slow steps run in a worker thread; the log at
 the bottom says what happened.
@@ -85,6 +85,7 @@ COLORS = {
     "recorded": "#3d8fe0",
     "marked": "#d08a2c",
     "received": "#4fb36a",
+    "synth": "#d0609a",
     "boosted": "#b56be0",
 }
 
@@ -249,7 +250,8 @@ class MainWindow(QMainWindow):
             "recorded": TakeRow("recorded", "1. Recorded voice"),
             "marked": TakeRow("marked", "2. Encoded (marked) audio: what goes to the transmitter"),
             "received": TakeRow("received", "3. Received audio"),
-            "boosted": TakeRow("boosted", "4. Decoded (boosted) audio"),
+            "synth": TakeRow("synth", "4a. Synthesizer only: the voice rebuilt from the hidden words"),
+            "boosted": TakeRow("boosted", "4b. Boosted: the final result"),
         }
         for key, row in self.rows.items():
             row.play.clicked.connect(lambda _=False, k=key: self.toggle_play(k))
@@ -259,6 +261,7 @@ class MainWindow(QMainWindow):
         self.scroll = VScroll(stack)
         rl.addWidget(self.scroll)
         self.rows["marked"].load.setEnabled(False)
+        self.rows["synth"].load.setEnabled(False)
         self.rows["boosted"].load.setEnabled(False)
 
         self.encode_btn = QPushButton("Encode ▸")
@@ -800,7 +803,10 @@ class MainWindow(QMainWindow):
             if r.info.get("blocks_ok"):          # one that found nothing searches longer: no guide to the next
                 pace = (time.monotonic() - self._decode_t0) / self._decode_guess_s
                 self._set("decode_pace", round(min(20.0, max(0.05, pace)), 3))
+            self._show_take("synth")
             self._show_take("boosted")
+            if r.synth is None:
+                self.rows["synth"].info.setText("nothing to say: " + _why_no_synth(r))
             if r.boosted is None:
                 self.rows["boosted"].info.setText(_info_line("boosted", _InfoOnly(r.info)))
             self.words.setText(("Words: " + r.words) if r.words else (r.phonemes or ""))
@@ -817,6 +823,7 @@ class MainWindow(QMainWindow):
         self.starts_at.setValue(0.0)
         self._loading = False
         self._show_take("received")
+        self._show_take("synth")
         self._show_take("boosted")
         QTimer.singleShot(0, lambda: self._reveal("received"))
 
@@ -834,6 +841,7 @@ class MainWindow(QMainWindow):
             if rep.rx_starts_at_s is not None:
                 self.starts_at.setValue(round(rep.rx_starts_at_s, 2))
             self._show_take("received")
+            self._show_take("synth")
             self._show_take("boosted")
         self._run("send", work, done, on_progress=self._send_state)
 
@@ -861,6 +869,7 @@ class MainWindow(QMainWindow):
             self.rows["received"].wave.span_s = None
             self.rx_btn.setText("Receive")
             self._show_take("received")
+            self._show_take("synth")
             self._show_take("boosted")
         self._refresh_buttons()
 
@@ -909,7 +918,7 @@ class MainWindow(QMainWindow):
                 return
             if key == "received":
                 self.starts_at.setValue(0.0)
-            for k in ("recorded", "marked", "received", "boosted"):
+            for k in self.rows:
                 self._show_take(k)
 
     # ================================================================ display
@@ -1103,6 +1112,14 @@ def _select(box: QComboBox, data) -> None:
         box.setCurrentIndex(i)
 
 
+def _why_no_synth(r) -> str:
+    if r.info.get("codec") == "passthrough":
+        return "the passthrough codec sends no words"
+    if r.boosted is None:
+        return "rebuilding the voice is off in the Codec tab"
+    return "the whole message didn't arrive" if r.info.get("whole") is False else "no words arrived"
+
+
 def _info_line(key: str, t) -> str:
     i = t.info
     if key == "marked":
@@ -1126,6 +1143,11 @@ def _info_line(key: str, t) -> str:
             if k in i and i[k] is not None:
                 v = i[k]
                 bits.append(f"{v:.1f} {label}" if isinstance(v, float) else f"{v} {label}")
+        if i.get("spoken"):
+            bits.append("the synthesizer's voice, as in 4a")
+        elif i.get("spoken") is False:
+            bits.append("the received audio as it came: " + ("the signal is strong enough without the synthesizer"
+                                                             if i.get("whole") else "the whole message didn't arrive"))
         return ", ".join(bits)
     if key == "received" and i.get("simulated"):
         return (f"simulated: {i.get('snr_db')} dB, {i.get('cfo_hz')} Hz, {i.get('filter')}, "

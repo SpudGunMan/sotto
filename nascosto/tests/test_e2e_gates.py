@@ -210,6 +210,17 @@ def test_milestone(gate):
     assert g["status"] == "pass", f"{gate}: " + "; ".join(g["notes"])
 
 
+def test_the_synthesizer_alone(pcm, events):
+    """A strong signal is boosted by leaving it as it is; synth=True still gives the synthetic voice."""
+    z = HfSsbChannel().apply(transmit(pcm, events=events).marked,
+                             ChannelConfig(snr_db=15.0, filter_preset="ssb_crystal8", seed=4)).astype(np.float32)
+    rx = receive(z, synth=True)
+    assert rx.info["whole"] and not rx.info["spoken"]
+    assert np.array_equal(rx.boosted, z)
+    assert len(rx.synth) == len(z) and rx.synth.dtype == np.float32
+    assert np.std(rx.synth) > 0.01 and abs(np.corrcoef(rx.synth, z)[0, 1]) < 0.3
+
+
 def test_transmit_and_receive_with_a_late_start(pcm, events):
     """The two calls other programs use. The recording starts 0.7 s before the message."""
     tx = transmit(pcm, events=events)
@@ -225,3 +236,4 @@ def test_transmit_and_receive_with_a_late_start(pcm, events):
     said = min(e.start_ms for e in events if e.ph_id in S.PHONES)
     assert abs(first - 700 - said) < 150
     assert len(rx.boosted) == len(z) and rx.boosted.dtype == np.float32
+    assert (rx.synth is not None) == rx.info["spoken"]
