@@ -240,15 +240,15 @@ def test_c5_hiss_coupling_and_pilot_subtraction():
     n = len(info["g"])
     rows = (info["pattern_row"] + np.arange(n)) % PERIOD
     known = KNOWN[rows]
-    rot = np.conj(PN[rows]) * info["h"] * np.conj(info["u"] / (np.abs(info["u"]) + 1e-20))[:, None]
+    rot = np.conj(PN[rows]) * info["h"] * np.conj(info["u"] / (np.abs(info["u"]) + 1e-20))
     c_before = cells(analytic(ych), info["df"], info["start"], n) * rot
     c_after = cells(analytic(y_sub), info["df"], info["start"], n) * rot
     assert abs(c_after.real[known].mean()) < 0.25 * abs(c_before.real[known].mean())
 
     # Unmarked speech: subtract_pilots is a no-op when no lock
-    assert np.array_equal(subtract_pilots(x[:1000], {"acq_peak": 1.2, "trust": 0.01}), x[:1000])
-    assert not has_hiss_lock({"acq_peak": 2.7, "trust": 1.5, "df": 0.0, "start": 0})
-    assert not has_hiss_lock({"acq_peak": 4.0, "trust": 0.5})       # missing df/start
+    assert np.array_equal(subtract_pilots(x[:1000], {"evidence": 1.2, "trust": 0.01}), x[:1000])
+    assert not has_hiss_lock({"acq_peak": 9.0, "evidence": 15.0, "df": 0.0, "start": 0})
+    assert not has_hiss_lock({"acq_peak": 4.0, "evidence": 90.0})       # missing df/start
     assert np.all(reconstruct_pilots(1000, {"trust": 0.0}) == 0.0)
     # slot_weights sanity on real speech
     sw = slot_weights(x)

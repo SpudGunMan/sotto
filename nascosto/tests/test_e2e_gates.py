@@ -175,7 +175,8 @@ def test_what_is_decoded_helps_to_read_the_rest():
 
     before = bits_of_information()
     slots = c5.reread_hiss(known)
-    assert before > 200 and bits_of_information() > 1.1 * before
+    # the first reading alone now beats what the second one used to reach (526), so less is left to gain
+    assert before > 560 and bits_of_information() > 1.03 * before
     assert [s.slot_idx for s in slots] == list(range(len(known)))
 
 
