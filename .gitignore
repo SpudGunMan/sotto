@@ -5,6 +5,9 @@ results_*.json
 wave_results_*.json
 vw_results_*.json
 build/
+.venv/
+venv/
+c/tables.chk/
 .pytest_cache/
 *.flac
 !docs/samples/**/*.flac

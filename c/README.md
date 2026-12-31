@@ -42,7 +42,8 @@ latency; `docs/c-port.md` has the table.
 `sim/data/*.npz` by `tools/export_codebook_c.py`, `tools/export_hiss_c.py` and
 `tools/gen_fx_tables.py`, and committed so that the build needs no Python. `make -C c tables`
 rewrites them (needs numpy and scipy); `make -C c check-tables` fails if the committed copies
-differ from what the generators write now. `VARIANT=v3.5` or another `CODEBOOK=` generates its
+differ from what the generators write now (floating-point values may differ in their last
+digits, as they do on ARM). `VARIANT=v3.5` or another `CODEBOOK=` generates its
 own `sotto_codebook_gen.c` at build time, with Python and numpy.
 
 ## Fixed point

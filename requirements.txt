@@ -1,0 +1,8 @@
+# Python packages for make check and make tables (README.md, "Python"); some research tools import more.
+# libsotto itself (make) needs none. pesq compiles C code: it needs a compiler and Python's headers.
+numpy
+scipy
+soundfile
+pesq
+pystoi
+pytest
