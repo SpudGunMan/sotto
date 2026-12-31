@@ -24,6 +24,37 @@ rx = receive(heard)                                                         # rx
   end. Otherwise the listener hears plain SSB.
 - **M2 is met, for the first time,** and so is M4's half about fading. M4's gain is not: 0.6 dB where 3 is asked. See below why that can't be read well from one set of recordings.
 
+## Compression and levelling before marking
+
+`voice_prep.py`, on unless `PipelineConfig(prep=None)`. **Every table below was measured without it.** The recognizer still hears the recording as it is.
+
+An SSB transmitter is limited by its peaks. The marked corpus clips peak 21 dB over their own mean, so nearly all of the transmitter went unused, by the
+voice and the hidden signal alike. Three smooth gains (slow levelling, 4:1 syllable compression, a look-ahead limiter) bring that to 13 dB. Whole messages of
+8, no fading, 50 Hz off tune, **at the same peak power**; the level is what the clips would have on average without compression:
+
+| | -12 dB | -9 | -6 | -3 |
+|---|---|---|---|---|
+| without | | 0 | 1 | 6 |
+| **with (4:1)** | 5 | 8 | 7 of 7 | |
+| gentler (2:1) | | 8 | | |
+| stronger (8:1) | | 8 | | |
+
+In mild fading, at -3 dB: 8 of 8 whole, 4 without.
+
+Word errors of the marked voice as an ordinary receiver hears it, 20 Hz off tune, percent, also at the same peak power:
+
+| | no noise | 0 dB | -6 dB |
+|---|---|---|---|
+| without | 2 | 46 | 87 |
+| **with** | 4 | 8 | 19 |
+
+- At the same *mean* power it changes little: 8 of 8 whole at 0 dB, 7 without. C4's `snr_db` is relative to the mean, so the sweep and `linkbench` don't show the gain.
+- **An upper estimate for a real radio.** Its own ALC and speech processor already do part of this. Not tried on the air. Turn the radio's processor off:
+  it would work on the marks too.
+- One set of noise, 8 clips. The compressed voice hasn't been judged by ear.
+- Everything sent now peaks at 0.85 of full scale. Before, a loud recording could go over full scale once marked (+1.3 dB in one clip), and a quiet one lost
+  slots: 72 of 116 left at 40 dB under.
+
 ## Gates
 
 | Gate | Asked | Measured | |

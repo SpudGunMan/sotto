@@ -540,6 +540,10 @@ class MainWindow(QMainWindow):
         mrow = QHBoxLayout()
         mrow.addWidget(self.model_dir, 1)
         mrow.addWidget(browse)
+        self.prep_box = QCheckBox("Compress and level the voice before marking")
+        self.prep_box.setToolTip("Evens out loud and quiet speech, so the transmitter's peaks carry more of the voice "
+                                 "and of the hidden message. The recognizer still hears the recording as it is.")
+        self.prep_box.toggled.connect(self._codec_changed)
         self.synth_box = QCheckBox("Rebuild the voice with C6 on decode")
         self.synth_box.toggled.connect(self._codec_changed)
         self.codec_label = QLabel("")
@@ -547,6 +551,7 @@ class MainWindow(QMainWindow):
         f.addRow("Codec", self.codec_kind)
         f.addRow("Phonemes from", self.phon_box)
         f.addRow("C1 model", mrow)
+        f.addRow(self.prep_box)
         f.addRow(self.synth_box)
         f.addRow(self.codec_label)
         return w
@@ -605,6 +610,7 @@ class MainWindow(QMainWindow):
         _select(self.phon_box, s.codec.phonemes)
         self.text_edit.setText(" ".join(s.codec.text.split()))
         self.model_dir.setText(s.codec.c1_model_dir)
+        self.prep_box.setChecked(s.codec.prep)
         self.synth_box.setChecked(s.codec.synth)
         self.snr.setValue(s.channel.snr_db)
         self.cfo.setValue(s.channel.cfo_hz)
@@ -743,6 +749,7 @@ class MainWindow(QMainWindow):
         c.kind = self.codec_kind.currentData()
         c.phonemes = self.phon_box.currentData()
         c.c1_model_dir = self.model_dir.text().strip()
+        c.prep = self.prep_box.isChecked()
         c.synth = self.synth_box.isChecked()
         self._save()
         self.session.set_codec(None)            # rebuilt on the next encode or decode

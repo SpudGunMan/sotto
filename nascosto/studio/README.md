@@ -19,7 +19,7 @@ Run it from the repository root (it needs `tts/` for SottoTTS's symbol table).
 |---|---|
 | Record | Hold the record button or hold Space anywhere outside a text box. Untick "hold" to click start and stop instead. The level meter shows the input peak. |
 | Review | Each take has a waveform (seconds ruler, peak, CLIPPED warning) and Play, Save and Load. Click Play again to stop. |
-| Encode | `Encode ▸` (Ctrl+E) turns the recorded voice into marked audio. Shaded bands on its waveform are the 32 ms slots that carry Mode H bits. The line under it says what went out and what didn't fit. |
+| Encode | `Encode ▸` (Ctrl+E) turns the recorded voice into marked audio. Shaded bands on its waveform are the 32 ms slots that carry Mode H bits. The line under it says what went out and what didn't fit. The voice is compressed and levelled first, so the marked take is louder and more even than the recording; "Compress and level the voice before marking" in the Codec tab turns that off (`pipeline` codec only). |
 | Send | `Send` keys the radio (with rigctld), waits the lead-in, plays the marked audio to the transmitter device, waits the tail and unkeys. Escape or `Stop sending` cuts it short. |
 | Receive | `Receive` records the receiver device until you click it again. With "Record the receiver while sending" (Audio tab) every Send records the receiver too, and fills in where the message starts. |
 | Simulate | `Simulate channel ▸` puts the marked audio through C4's HF channel (Channel tab) straight into Received, with no audio devices. |

@@ -299,6 +299,14 @@ def test_wheel_scrolls_past_number_boxes(app, win):
     assert win.scroll.verticalScrollBar().value() > before
 
 
+def test_compression_switch(win):
+    assert win.prep_box.isChecked()
+    win.prep_box.setChecked(False)
+    assert win.session.settings.codec.prep is False
+    win.prep_box.setChecked(True)
+    assert win.session.settings.codec.prep is True
+
+
 def test_synthesizer_and_boosted_are_separate_takes(app, win, monkeypatch):
     from nascosto.studio.codec import DecodeResult
     got = [
