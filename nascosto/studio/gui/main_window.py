@@ -6,7 +6,7 @@ its waveform and the step that makes the next one:
     Recorded  [hold to record]  -> Encode
     Marked                      -> Send (keys the radio) / Simulate
     Received  [receive]         -> Decode
-    Synthesizer only, and Boosted
+    Synthetic voice only, and Boosted
 
 Space held anywhere outside a text box records too. Slow steps run in a worker thread; the log at
 the bottom says what happened.
@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 
 from .. import config as C
 from .. import recognizer as R
+from .. import voice as V
 from ..audio import available_backends, make_backend
 from ..codec import CODECS, CodecError
 from ..ptt import NullPtt, PttError, make_ptt
@@ -77,6 +78,7 @@ STEP_ROW = {                             # where a step's failure shows
     "decode": "received",
     "send": "marked",
     "recognizer": "recorded",
+    "voice": "synth",
 }
 RESULT_ROW = {                           # where its result shows
     "encode": "marked",
@@ -260,6 +262,8 @@ class MainWindow(QMainWindow):
         self._decode_guess_s = 1.0               # how long decoding this take should take at pace 1
         self._cancel_get = threading.Event()
         self._have_recognizer = False
+        self._cancel_voice = threading.Event()
+        self._have_voice = False
         self._rec_cap = None
         self._rx_cap = None
         self._play_key: str | None = None
@@ -297,7 +301,7 @@ class MainWindow(QMainWindow):
             "recorded": TakeRow("recorded", "1. Recorded voice"),
             "marked": TakeRow("marked", "2. Encoded (marked) audio: what goes to the transmitter"),
             "received": TakeRow("received", "3. Received audio"),
-            "synth": TakeRow("synth", "4a. Synthesizer only: the voice rebuilt from the hidden words"),
+            "synth": TakeRow("synth", "4a. Synthetic voice only: rebuilt from the hidden words"),
             "boosted": TakeRow("boosted", "4b. Boosted: the final result"),
         }
         for key, row in self.rows.items():
@@ -329,6 +333,13 @@ class MainWindow(QMainWindow):
         self.get_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.get_btn.clicked.connect(self.get_recognizer)
         self.rows["recorded"].actions.addWidget(self.get_btn)
+        self.voice_btn = QPushButton()
+        self.voice_btn.setToolTip("Downloads the neural voice, which sounds much more like the talker: 105 MB and, if this "
+                                  "Python lacks it, onnxruntime to run it, all into " + C.data_dir())
+        self.voice_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.voice_btn.clicked.connect(self.get_voice)
+        self.rows["synth"].actions.addStretch(1)
+        self.rows["synth"].actions.addWidget(self.voice_btn)
 
         self.send_btn = QPushButton("Send")
         self.send_btn.clicked.connect(self.send)
@@ -544,6 +555,9 @@ class MainWindow(QMainWindow):
         self.prep_box.setToolTip("Evens out loud and quiet speech, so the transmitter's peaks carry more of the voice "
                                  "and of the hidden message. The recognizer still hears the recording as it is.")
         self.prep_box.toggled.connect(self._codec_changed)
+        self.neural_box = QCheckBox("Decode with the neural voice, once it's here")
+        self.neural_box.setToolTip("Off, or before 'Get the voice' beside step 4a: C6's own synthesizer.")
+        self.neural_box.toggled.connect(self._codec_changed)
         self.synth_box = QCheckBox("Rebuild the voice with C6 on decode")
         self.synth_box.toggled.connect(self._codec_changed)
         self.codec_label = QLabel("")
@@ -552,6 +566,7 @@ class MainWindow(QMainWindow):
         f.addRow("Phonemes from", self.phon_box)
         f.addRow("C1 model", mrow)
         f.addRow(self.prep_box)
+        f.addRow(self.neural_box)
         f.addRow(self.synth_box)
         f.addRow(self.codec_label)
         return w
@@ -611,6 +626,7 @@ class MainWindow(QMainWindow):
         self.text_edit.setText(" ".join(s.codec.text.split()))
         self.model_dir.setText(s.codec.c1_model_dir)
         self.prep_box.setChecked(s.codec.prep)
+        self.neural_box.setChecked(s.codec.neural)
         self.synth_box.setChecked(s.codec.synth)
         self.snr.setValue(s.channel.snr_db)
         self.cfo.setValue(s.channel.cfo_hz)
@@ -750,6 +766,7 @@ class MainWindow(QMainWindow):
         c.phonemes = self.phon_box.currentData()
         c.c1_model_dir = self.model_dir.text().strip()
         c.prep = self.prep_box.isChecked()
+        c.neural = self.neural_box.isChecked()
         c.synth = self.synth_box.isChecked()
         self._save()
         self.session.set_codec(None)            # rebuilt on the next encode or decode
@@ -774,6 +791,7 @@ class MainWindow(QMainWindow):
 
     def _check_recognizer(self):
         self._have_recognizer = R.ready(self.s.codec.c1_model_dir)
+        self._have_voice = V.ready()
 
     def get_recognizer(self):
         """Fetch C1's recognizer and switch to it; pressed again while it runs, cancel."""
@@ -791,6 +809,21 @@ class MainWindow(QMainWindow):
             self.rows["recorded"].info.setText("The recognizer is ready: press Encode, no typing needed.")
         self._run("recognizer", lambda progress: R.get_recognizer(folder, progress, self._cancel_get), done,
                   on_progress=lambda m: self.rows["recorded"].info.setText(f"Recognizer: {m}"))
+
+    def get_voice(self):
+        """Fetch the neural voice and switch to it; pressed again while it runs, cancel."""
+        if "voice" in self.busy:
+            self._cancel_voice.set()
+            return
+        self._cancel_voice.clear()
+
+        def done(path):
+            self.neural_box.setChecked(True)
+            self._codec_changed()
+            self._append_log(f"the neural voice is ready in {path}: press Decode")
+            self.rows["synth"].info.setText("The neural voice is ready: press Decode to hear it.")
+        self._run("voice", lambda progress: V.get_voice(progress, self._cancel_voice), done,
+                  on_progress=lambda m: self.rows["synth"].info.setText(f"Voice: {m}"))
 
     # ================================================================ record
     def _rec_pressed(self):
@@ -1047,6 +1080,9 @@ class MainWindow(QMainWindow):
         old = self._have_recognizer and R.outdated(self.s.codec.c1_model_dir)
         self.get_btn.setVisible(getting or old or not self._have_recognizer)
         self.get_btn.setText("Cancel download" if getting else "Get the better recognizer" if old else "Get the recognizer")
+        getting = "voice" in self.busy
+        self.voice_btn.setVisible(getting or not self._have_voice)
+        self.voice_btn.setText("Cancel download" if getting else "Get the voice")
         self.encode_btn.setEnabled(t["recorded"] is not None and "encode" not in self.busy and not sending)
         self.sim_btn.setEnabled(t["marked"] is not None and not sending)
         self.decode_btn.setEnabled("decode" in self.busy or (t["received"] is not None and not self.session.receiving))
@@ -1148,6 +1184,7 @@ class MainWindow(QMainWindow):
         return job
 
     def closeEvent(self, ev):
+        self._cancel_voice.set()
         self.timer.stop()
         self.rig_timer.stop()
         self.session.stop_send()
@@ -1241,7 +1278,7 @@ def _info_line(key: str, t) -> str:
                 v = i[k]
                 bits.append(f"{v:.1f} {label}" if isinstance(v, float) else f"{v} {label}")
         if i.get("spoken"):
-            bits.append("the synthesizer's voice, as in 4a")
+            bits.append(("the neural voice" if i.get("voice") == "neural" else "the synthesizer's voice") + ", as in 4a")
         elif i.get("spoken") is False:
             bits.append("the received audio as it came: " + ("the signal is strong enough without the synthesizer"
                                                              if i.get("whole") else "the whole message didn't arrive"))

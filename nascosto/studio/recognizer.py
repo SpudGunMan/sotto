@@ -104,23 +104,24 @@ def get_recognizer(folder: str = "", progress: Progress = None, cancel: threadin
     if not has_model(folder) or outdated(folder):
         folder = model_dir()
         if not has_model(folder):
-            _get_model(folder, say, cancel)
+            fetch(folder, URL, FILES, "the model", say, cancel)
     need = missing_packages(folder)
     if need:
-        _get_packages(folder, need, say, cancel)
+        install(need, packages_for(folder), "the model", lambda: missing_packages(folder), say, cancel)
     return folder
 
 
-def _get_model(folder: str, say, cancel) -> None:
+def fetch(folder: str, base_url: str, files: dict[str, tuple[int, str]], what: str, say, cancel) -> None:
+    """Every file, checked, or nothing. what: "the model", for messages."""
     parent = os.path.dirname(folder)
     os.makedirs(parent, exist_ok=True)
-    total = sum(n for n, _ in FILES.values())
+    total = sum(n for n, _ in files.values())
     with tempfile.TemporaryDirectory(prefix=".fetch-", dir=parent) as tmp:
-        out = os.path.join(tmp, MODEL)
+        out = os.path.join(tmp, os.path.basename(folder))
         os.mkdir(out)
         done, shown = 0, -1
-        for name, (size, digest) in FILES.items():
-            url = f"{URL}/{name}"
+        for name, (size, digest) in files.items():
+            url = f"{base_url}/{name}"
             sha, got = hashlib.sha256(), 0
             try:
                 with urllib.request.urlopen(url, timeout=20) as r, open(os.path.join(out, name), "wb") as f:
@@ -135,23 +136,23 @@ def _get_model(folder: str, say, cancel) -> None:
                         pct = (done + got) * 100 // total
                         if pct != shown:
                             shown = pct
-                            say(f"downloading the model, {pct}%")
+                            say(f"downloading {what}, {pct}%")
             except OSError as e:
-                raise RecognizerError(f"can't download the model: {e} ({url})") from e
+                raise RecognizerError(f"can't download {what}: {e} ({url})") from e
             if got != size or sha.hexdigest() != digest:
                 raise RecognizerError(f"the downloaded {name} isn't the expected file ({got} bytes); nothing was kept")
             done += got
         if cancel.is_set():
             raise Cancelled
-        if os.path.isdir(folder):                        # there, but has_model() found it incomplete
+        if os.path.isdir(folder):                        # there, but found incomplete
             os.rename(folder, os.path.join(tmp, "incomplete"))
         os.rename(out, folder)
 
 
-def _get_packages(folder: str, modules: list[str], say, cancel) -> None:
+def install(modules: list[str], specs: dict[str, str], what: str, missing: Callable[[], list[str]], say, cancel) -> None:
+    """Python packages into the app's own folder. missing: says what still can't be found afterwards."""
     say("installing " + " and ".join(modules))
     dest = packages_dir()
-    specs = packages_for(folder)
     os.makedirs(dest, exist_ok=True)
     cmd = [
         sys.executable, "-m", "pip", "install",
@@ -169,9 +170,9 @@ def _get_packages(folder: str, modules: list[str], say, cancel) -> None:
         log.seek(0)
         tail = [ln for ln in log.read().splitlines() if ln.strip()][-3:]
     if p.returncode:
-        raise RecognizerError("the model is here, but its Python packages didn't install: "
+        raise RecognizerError(f"{what} is here, but its Python packages didn't install: "
                               + " / ".join(tail) + "\nBy hand: " + " ".join(cmd))
     importlib.invalidate_caches()
-    left = missing_packages(folder)
+    left = missing()
     if left:
         raise RecognizerError(f"pip finished but Python still can't find {', '.join(left)}")
