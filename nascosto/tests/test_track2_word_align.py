@@ -22,7 +22,7 @@ from nascosto.c1_phoneme import (
 )
 from nascosto.c1_phoneme import symbols as S
 from nascosto.c1_phoneme.coder import TOTAL
-from nascosto.c1_phoneme.word_codec import _events_to_timed_words, word_tables
+from nascosto.c1_phoneme.word_codec import _events_to_timed_words, sound_of, word_tables
 from nascosto.c6_synth import C6Config, HybridSynth
 from nascosto.c6_synth import align as AL
 from nascosto.c6_synth import analysis as A
@@ -273,12 +273,41 @@ def test_every_word_can_be_coded_after_any_other():
 def test_any_words_survive(seed):
     rng = random.Random(seed)
     wt = word_tables()
-    said = [rng.choice(wt.vocab_list) for _ in range(12)] + ["qwyzzik"]
+    said = rng.sample(sorted(wt.vocab), 12) + ["qwyzzik"]
     rng.shuffle(said)
     wc = WordCodec(packet_bytes=None, anchor_interval_ms=None)
     data = wc.pack_words([TimedWord(w, 300 * i, 300 * i + 300) for i, w in enumerate(said)])
     got = [w[0] for w in wc._read_units(data)[2]]
     assert got == [w if w in wt.vocab else None for w in said]      # None: spelled in phonemes
+
+
+def test_a_rare_word_is_found_by_its_sound_and_costs_half_as_much_as_its_phonemes():
+    wt, wc = word_tables(), WordCodec(packet_bytes=None, anchor_interval_ms=None, espeak=False)
+    assert wt.vocab["tilney"] >= wt.first_rare
+    events = wc.unpack(wc.pack_text("what did miss tilney say"))
+    assert [w.text for w in _events_to_timed_words(events)[0]] == ["what", "did", "miss", "tilney", "say"]
+    assert wt.bits(-1, -1, wt.vocab["tilney"]) < 28
+
+
+def test_the_sounds_in_the_file_are_the_ones_made_here():
+    """If the speller changes, tools/train_word_tables.py has to pack the table again, or rare words aren't found."""
+    wt = word_tables()
+    for k in range(0, len(wt.vocab_list) - wt.first_rare, 1500):
+        w = wt.vocab_list[wt.first_rare + k]
+        assert w in wt.rare_words(sound_of(w)), w
+
+
+def test_it_leans_on_the_table_that_foresees_the_message():
+    wt = word_tables()
+    ends = []
+    for text in ("the old man looked up at her with a countenance of great sorrow and replied that he knew not",
+                 "so what i want you guys to do is just go ahead and click on the link in the video okay"):
+        lean, a, b = 1 << 15, -1, wt.start
+        for w in text.split():
+            lean = wt.learn(a, b, wt.vocab[w], lean)
+            a, b = b, wt.vocab[w]
+        ends.append(lean)
+    assert ends[1] < 1 << 14 and ends[0] > 3 << 14
 
 
 def test_the_two_words_before_make_a_word_cheaper():

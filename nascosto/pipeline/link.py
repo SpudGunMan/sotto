@@ -37,6 +37,7 @@ from nascosto.c3_wm_tx import PitchPhaseEmbedder, TrebleLift
 from nascosto.c3_wm_tx.hiss import PERIOD
 from nascosto.c5_wm_rx import WmReceiver
 from nascosto.c5_wm_rx.hissrx import has_hiss_lock
+from nascosto.c6_neural import NeuralVoice
 from nascosto.c6_synth import C6Config, HybridSynth
 from nascosto.c6_synth import align as AL
 from nascosto.c6_synth import analysis as A
@@ -53,6 +54,8 @@ from nascosto.contracts import (
     WmSlotRx,
     WmSlotTx,
 )
+
+from .voice_prep import PrepConfig, finish_gain, prepare
 
 CARRIERS = (
     "both",      # Mode H and the hiss: for weak signals
@@ -94,11 +97,12 @@ class PipelineConfig:
         4,
     )
     mixed_spans: tuple[int, ...] = InterleaveConfig.spans       # for interleaved groups; spans is for blocks on their own
-    rereads: int = 3                # how often the hiss is read again with what has been decoded, while packets are missing
+    rereads: int = 3                # how often the hiss is read again, while packets are missing, with what C2 knows of the bits
     min_block_info: float = 0.0     # packets that would get less are held back; 0 sends all, as whole_only needs
     whole_only: bool = True         # the synthetic voice speaks only when the whole message has arrived
     plain_above_db: float | None = 6.0      # ... and the voice's level over the noise is under this (C6's estimate, about 1 dB
     #                                         low). One choice for the whole message: a switch inside it costs words.
+    prep: PrepConfig | None = PrepConfig()  # compress and level the voice before marking (voice_prep.py)
     one_stream: bool = True         # the packets are pieces of one stream: fewer bits, no use one by one
 
     def __post_init__(self):
@@ -107,13 +111,17 @@ class PipelineConfig:
         if self.one_stream and not (self.whole_only and self.interleaved):
             raise ValueError("one_stream needs whole_only and interleaved: a piece of a stream says nothing by itself")
 
-    def codec(self) -> WordCodec:
-        return WordCodec(packet_bytes=None if self.one_stream else self.packet_bytes, anchor_interval_ms=self.anchor_interval_ms)
+    def codec(self, lm=None) -> WordCodec:
+        return WordCodec(
+            packet_bytes=None if self.one_stream else self.packet_bytes,
+            anchor_interval_ms=self.anchor_interval_ms,
+            lm=lm,
+        )
 
-    def packets(self, events: Sequence[PhonemeEvent]) -> list[bytes]:
+    def packets(self, events: Sequence[PhonemeEvent], lm=None) -> list[bytes]:
         if not self.one_stream:
-            return self.codec().packets(events)
-        return cut(self.codec().pack(events), self.interleaved_fec().cfg)
+            return self.codec(lm=lm).packets(events)
+        return cut(self.codec(lm=lm).pack(events), self.interleaved_fec().cfg)
 
     def fec(self, budget: float = 1.0) -> HissFec:
         return HissFec(HissConfig(
@@ -182,10 +190,11 @@ def fit_budget(weights: np.ndarray, spans: Sequence[int], n_blocks: int, steps: 
 class Transmitter:
     """frontend: anything with extract(pcm, sr) -> PhonemeEvent[], such as C1's SpeechFrontend."""
 
-    def __init__(self, frontend=None, cfg: PipelineConfig | None = None):
+    def __init__(self, frontend=None, cfg: PipelineConfig | None = None, lm=None):
         self.cfg = cfg or PipelineConfig()
         self.frontend = frontend
-        self.codec = self.cfg.codec()
+        self.lm = lm
+        self.codec = self.cfg.codec(lm=lm)
 
     def send(self, pcm: np.ndarray, events: Sequence[PhonemeEvent] | None = None,
              packets: Sequence[bytes] | None = None) -> Sent:
@@ -197,9 +206,11 @@ class Transmitter:
                 raise ValueError("no frontend: give events or packets")
             events = self.frontend.extract(pcm.astype(np.float32), SAMPLE_RATE_HZ)
         events = list(events or [])
-        packets = cfg.packets(events) if packets is None else list(packets)
+        packets = cfg.packets(events, lm=self.lm) if packets is None else list(packets)
 
         lifted = TrebleLift().push(pcm)
+        if cfg.prep is not None:
+            lifted = prepare(lifted, cfg.prep)
         c3 = PitchPhaseEmbedder()
         n_slots = len(pcm) // WM_SLOT_SAMPLES_16K
         mask = c3.voiced_mask(lifted)[:n_slots]
@@ -217,6 +228,9 @@ class Transmitter:
         if cfg.carriers == "modeh":
             hiss = []
         out = c3.embed(lifted, modeh, hiss=hiss)
+        if cfg.prep is not None:
+            k = finish_gain(out, cfg.prep)
+            out, lifted = out * k, lifted * k
         return Sent(out, lifted.astype(np.float32), events, packets, n_sent, used, modeh, hiss)
 
 
@@ -297,15 +311,21 @@ class Received:
     events: list[PhonemeEvent]
     heard: Heard
     spoken: bool = True                 # pcm has the synthetic voice; if not, it is the audio as it was heard
+    synth: np.ndarray | None = None     # the synthetic voice by itself, when there was a message to say
 
 
 class Receiver:
-    def __init__(self, cfg: PipelineConfig | None = None, c6: C6Config | None = None, starts_at_s: float = 0.0):
+    def __init__(self, cfg: PipelineConfig | None = None, c6: C6Config | None = None, starts_at_s: float = 0.0,
+                 voice: NeuralVoice | None = None, lm=None):
         """starts_at_s: about where in the audio the message starts. C5 finds the place itself, but only to
-        within a multiple of 2.05 s, so this has to be right to 1 s."""
+        within a multiple of 2.05 s, so this has to be right to 1 s.
+        voice: speaks in place of C6's own synthesizer, much better. Its networks are a download, so C6 is the default.
+        lm: c1_phoneme.NeuralWordLM(folder); shrinks the hidden words when both ends use it."""
         self.cfg = cfg or PipelineConfig()
         self.starts_at_s = starts_at_s
-        self.codec = self.cfg.codec()
+        self.voice = voice
+        self.lm = lm
+        self.codec = self.cfg.codec(lm=lm)
         self.fec = self.cfg.interleaved_fec() if self.cfg.interleaved else self.cfg.fec()
         self.c6 = replace(c6 or C6Config(), rx_align="off")     # timed_events has done it
 
@@ -318,10 +338,13 @@ class Receiver:
                 blocks = self.fec.decode_hiss(hiss, modeh, row)
                 if self.cfg.interleaved:
                     for _ in range(self.cfg.rereads):
-                        if not blocks or self.fec.last_whole:
-                            break
                         n = len(blocks)
-                        hiss = c5.reread_hiss(self.fec.sent_bits(len(hiss))[:, :HISS_SLOT_BITS])
+                        if self.fec.last_whole:
+                            break
+                        expected = self.fec.expected_bits(hiss, modeh, row)[:len(hiss), :HISS_SLOT_BITS]
+                        if not expected.any():
+                            break
+                        hiss = c5.reread_hiss(expected)
                         blocks = self.fec.decode_again(hiss, modeh, row)
                         if len(blocks) == n:
                             break
@@ -341,11 +364,12 @@ class Receiver:
         return round(first * 1000 / SAMPLE_RATE_HZ)
 
     def speak(self, heard: Heard, runs: Sequence[Run] | None = None,
-              events: Sequence[PhonemeEvent] | None = None) -> Received:
+              events: Sequence[PhonemeEvent] | None = None, synth: bool = False) -> Received:
         """runs, or events that are already timed, stand in for what C2 decoded: how the bench tells one part's
         losses from another's.
         Without them, and with whole_only, a message with a piece missing leaves the audio as it was heard. So does a
-        strong signal, but then the events are there to show."""
+        strong signal, but then the events are there to show, and synth asks for the voice to be made anyway. The neural
+        voice speaks at any level: it is clearer than the received audio even at 9 dB."""
         whole_only = self.cfg.whole_only and self.cfg.interleaved
         if events is None and runs is None and whole_only and not heard.whole:
             return Received(np.asarray(heard.pcm, np.float32), [], heard, False)
@@ -354,12 +378,22 @@ class Receiver:
             events = timed_events(runs_from_blocks(heard.blocks) if runs is None else runs, self.codec, heard.cues, n10,
                                   heard.shift_ms)
         c6 = self.c6
-        if whole_only and events and self.cfg.plain_above_db is not None:
+        if whole_only and events and self.cfg.plain_above_db is not None and self.voice is None:
             if self._level(heard, events) >= self.cfg.plain_above_db:
-                return Received(np.asarray(heard.pcm, np.float32), list(events), heard, False)
+                alone = self._voice(self.c6, events, heard)[1] if synth else None
+                return Received(np.asarray(heard.pcm, np.float32), list(events), heard, False, alone)
             c6 = replace(c6, analog_snr_mid=np.inf, analog_snr_hi=np.inf)       # the synthetic voice to the end
-        pcm = HybridSynth(c6).reconstruct(events, heard.cues, heard.pcm)
-        return Received(pcm, list(events), heard)
+        pcm, alone = self._voice(c6, events, heard)
+        return Received(pcm, list(events), heard, True, alone if events else None)
+
+    def _voice(self, c6: C6Config, events: Sequence[PhonemeEvent], heard: Heard) -> tuple[np.ndarray, np.ndarray]:
+        """What the voice makes of it, and its synthesizer's part by itself."""
+        if self.voice is not None and events:
+            pcm = self.voice.speak(heard.pcm, events, heard.df_hz)
+            return pcm, pcm
+        s = HybridSynth(c6)
+        pcm = s.reconstruct(events, heard.cues, heard.pcm)
+        return pcm, np.asarray(s.last["syn"], np.float32)
 
     def _level(self, heard: Heard, events: Sequence[PhonemeEvent]) -> float:
         """The voice's level over the noise, dB, while the message is spoken."""
@@ -367,5 +401,5 @@ class Receiver:
         said = lt[max(0, events[0].start_ms // 10):(events[-1].start_ms + events[-1].dur_ms) // 10 + 1]
         return float(np.median(said if len(said) else lt))
 
-    def receive(self, pcm: np.ndarray) -> Received:
-        return self.speak(self.listen(pcm))
+    def receive(self, pcm: np.ndarray, synth: bool = False) -> Received:
+        return self.speak(self.listen(pcm), synth=synth)

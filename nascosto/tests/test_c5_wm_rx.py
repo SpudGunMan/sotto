@@ -15,6 +15,7 @@ from nascosto.c5_wm_rx import bench as B
 from nascosto.c5_wm_rx import reftx
 from nascosto.c5_wm_rx import tracker as tr
 from nascosto.c5_wm_rx.cues import KFREQ
+from nascosto.c5_wm_rx.hissrx import has_hiss_lock
 from nascosto.contracts import (
     FRAME_SAMPLES_16K,
     N_RK_BANDS,
@@ -365,6 +366,7 @@ def test_hiss_reads_nothing_from_unmarked_speech():
                                         fading_profile="none", seed=4))
     rx = WmReceiver()
     slots = rx.demodulate_hiss(ych)
+    assert not has_hiss_lock(rx.last_hiss)
     q = np.array([s.llr for s in slots], float)
     from nascosto.c3_wm_tx import hiss_reader as HR
     d = np.random.default_rng(0).integers(0, 2, q.shape)

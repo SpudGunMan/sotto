@@ -222,6 +222,28 @@ def test_a_second_try_keeps_what_was_found_and_adds_the_rest():
     assert fec.last_whole
 
 
+def test_repeats_tell_what_was_sent_before_any_block_is_decoded():
+    rng = np.random.default_rng(12)
+    cfg = InterleaveConfig(min_block_info=0.0)
+    packets = [rng.bytes(48)]
+    grid = I.encode(packets, [Group(0, 320, 1)], 320, cfg)
+    h_rx, m_rx = _to_rx_slots(grid, sigma_hiss=3.0, sigma_mh=3.0, rng=rng)
+    fec = InterleavedFec(cfg)
+    expected = fec.expected_bits(h_rx, m_rx, 0)[:, :I.HISS_COLS]
+    sent, own = 2.0 * grid[:, :I.HISS_COLS] - 1, np.array([s.llr for s in h_rx], float)
+    assert np.abs(expected).max() <= 1.0
+    alone = float(np.mean(np.sign(own) == sent))
+    together = float(np.mean(np.sign(expected) == sent))
+    assert together > alone + 0.15, (alone, together)
+    # each bit is judged by its repeats alone: its own noise has no say
+    assert abs(np.corrcoef((expected * sent).ravel(), (own * sent).ravel())[0, 1]) < 0.02
+    # once the block is decoded the bits are sure, and nothing comes out of noise
+    assert [b.payload for b in fec.decode_hiss(h_rx, m_rx, 0)] == packets
+    assert np.array_equal(fec.expected_bits(h_rx, m_rx, 0)[:, :I.HISS_COLS], sent)
+    h_no, m_no = _to_rx_slots(np.zeros_like(grid), sigma_hiss=1e3, sigma_mh=1e3, rng=rng)
+    assert not np.any(InterleavedFec(cfg).expected_bits(h_no, m_no, 0))
+
+
 def test_a_message_is_cut_to_waste_little():
     cfg = InterleaveConfig()
     for n in (1, 8, 23, 48, 64, 65, 97, 200):

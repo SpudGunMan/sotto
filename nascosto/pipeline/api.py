@@ -6,6 +6,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from nascosto.c6_neural import NeuralVoice
 from nascosto.c6_synth import HybridSynth
 from nascosto.c6_synth import analysis as A
 from nascosto.c7_eval.metrics import resample
@@ -29,6 +30,7 @@ class Boosted:
     events: list[PhonemeEvent]      # timed against the audio
     cues: list[AnalogCue]
     info: dict[str, Any] = field(default_factory=dict)
+    synth: np.ndarray | None = None # the synthetic voice by itself, as long as the audio; None when no message came
 
 
 def _mono16k(pcm, sr) -> np.ndarray:
@@ -39,10 +41,10 @@ def _mono16k(pcm, sr) -> np.ndarray:
 
 
 def transmit(pcm: np.ndarray, sr: int = SAMPLE_RATE_HZ, *, frontend=None, events: Sequence[PhonemeEvent] | None = None,
-             cfg: PipelineConfig | None = None) -> Marked:
+             cfg: PipelineConfig | None = None, lm=None) -> Marked:
     """Give a frontend (C1's SpeechFrontend(open_recognizer(folder)); keep it, loading takes a while) or ready events."""
     cfg = cfg or PipelineConfig()
-    s = Transmitter(frontend, cfg).send(_mono16k(pcm, sr), events=events)
+    s = Transmitter(frontend, cfg, lm=lm).send(_mono16k(pcm, sr), events=events)
     payload = b"".join(s.packets[:s.n_sent])
     return Marked(s.pcm.astype(np.float32), payload, s.events, {
         "mode": cfg.carriers,
@@ -55,10 +57,13 @@ def transmit(pcm: np.ndarray, sr: int = SAMPLE_RATE_HZ, *, frontend=None, events
 
 
 def receive(audio: np.ndarray, sr: int = SAMPLE_RATE_HZ, *, cfg: PipelineConfig | None = None,
-            starts_at_s: float = 0.0) -> Boosted:
-    """starts_at_s: where in the audio the message starts, to within 1 s. Words land 2 s off otherwise."""
+            starts_at_s: float = 0.0, synth: bool = False, voice: NeuralVoice | None = None, lm=None) -> Boosted:
+    """starts_at_s: where in the audio the message starts, to within 1 s. Words land 2 s off otherwise.
+    synth: make the synthetic voice even when the signal is too strong for boosted to use it.
+    voice: c6_neural.NeuralVoice(folder); keep it, loading takes a while. Without one, C6's own synthesizer speaks.
+    lm: c1_phoneme.NeuralWordLM(folder); must match transmit()."""
     pcm = _mono16k(audio, sr).astype(np.float32)
-    got = Receiver(cfg, starts_at_s=starts_at_s).receive(pcm)
+    got = Receiver(cfg, starts_at_s=starts_at_s, voice=voice, lm=lm).receive(pcm, synth=synth)
     h = got.heard
     ok = [b for b in h.blocks if b.crc_ok]
     return Boosted(got.pcm, ok, got.events, h.cues, {
@@ -70,4 +75,4 @@ def receive(audio: np.ndarray, sr: int = SAMPLE_RATE_HZ, *, cfg: PipelineConfig 
         "spoken": got.spoken,                               # if not, boosted is the audio as it came: not whole, or strong
         "gaps": max(0, len(runs_from_blocks(ok)) - 1),      # places where blocks are missing between good ones
         "starts_at_s": h.shift_ms / 1000,
-    })
+    }, got.synth)

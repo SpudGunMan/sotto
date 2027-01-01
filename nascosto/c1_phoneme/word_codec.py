@@ -2,13 +2,14 @@
 
 Encodes spoken utterances at ~20-30 bit/s (prose and amateur radio) using:
   1. A word predictor (data/word_tables.npz, made by tools/train_word_tables.py): how likely each of 65,000 words is
-     after the two before it, in whole numbers, over the existing 32-bit integer arithmetic coder (coder.py).
-  2. Clean phoneme escape (falling back to C1's 5-gram phoneme coder in model.py, with an
-     in-utterance OOV recency cache) for words the predictor doesn't know, so 100% of arbitrary speech
-     roundtrips losslessly.
-  3. Deterministic-schedule sparse timing anchors on a 20-40 ms grid (default every ~800 ms),
+     after the two before it, once as books have it and once as talks do, in whole numbers, over the existing 32-bit
+     integer arithmetic coder (coder.py). It leans on whichever has foreseen the message better so far.
+  2. A list of 150,000 rarer words, mostly names, whose chances don't depend on what stands before them.
+  3. Clean phoneme escape (falling back to C1's 5-gram phoneme coder in model.py, with an
+     in-utterance OOV recency cache) for all other words, so 100% of arbitrary speech roundtrips losslessly.
+  4. Deterministic-schedule sparse timing anchors on a 20-40 ms grid (default every ~800 ms),
      coded as signed residuals relative to expected word durations (~3-5 bit/s).
-  4. Both single-stream mode and standalone N-byte packets (e.g. 16 bytes for C2 blocks;
+  5. Both single-stream mode and standalone N-byte packets (e.g. 16 bytes for C2 blocks;
      N zero bytes = lost packet).
 
 Phonemes don't say which of "right", "write" and "rite" was meant, and the listener can't tell either, so pack() sends
@@ -32,6 +33,7 @@ import re
 import shutil
 import subprocess
 from typing import Sequence
+import zlib
 
 import numpy as np
 
@@ -58,7 +60,9 @@ _MAX_PACKET_TOKS = 128
 _MAX_STREAM_TOKS = 8192
 _MAX_ESC_SYMS = 64
 
-_ESCAPE = TOTAL // 100                         # chance of a word spelled in phonemes
+_ESCAPE = TOTAL // 100                         # chance of a word the predictor doesn't have
+_SPELLED = TOTAL * 3 // 8                      # ... and of such a word being spelled in phonemes: not in the list either
+_EVEN = 1 << 15                                # a lean halfway between the two tables, of 1 << 16
 _ESCAPE_BITS = 40.0                            # about what one costs, for choosing between spellings
 _BUCKET = 256                                  # words are coded as a bucket, then a place in it
 _SAME_SOUND = 6                                # spellings of one sound that are weighed
@@ -74,46 +78,88 @@ class TimedWord:
     ph_ids: tuple[int, ...] = ()
 
 
-class WordTables:
-    """The word predictor: a trigram model with back-off, in integers only, so both ends agree to the last bit."""
+class _Trigrams:
+    """A trigram model with back-off."""
 
-    def __init__(self, path: str = WORD_TABLES_PATH):
-        with np.load(path) as z:
-            self.vocab_list: list[str] = z["vocab_utf8"].tobytes().decode("utf-8").split("\n")
-            chance, backoff = z["chance"], z["backoff"]
-            self._uni, self._uni_b = chance[z["uni_q"]], backoff[z["uni_b"]]
-            self._bi_at = np.concatenate([[0], np.cumsum(z["bi_n"], dtype=np.int64)])
-            self._bi_word = z["bi_word"].astype(np.int64)
-            self._bi, self._bi_b = chance[z["bi_q"]], backoff[z["bi_b"]]
-            self._tri_at = np.concatenate([[0], np.cumsum(z["tri_n"], dtype=np.int64)])
-            self._tri_word = z["tri_word"].astype(np.int64)
-            self._tri = chance[z["tri_q"]]
-        self.vocab: dict[str, int] = {w: i for i, w in enumerate(self.vocab_list)}
-        self.n_vocab: int = len(self.vocab_list)
-        self.start: int = self.n_vocab                  # stands before the first word
-        self._starts = np.arange(0, self.n_vocab, _BUCKET)
+    def __init__(self, z, name: str):
+        chance, backoff = z["chance"], z["backoff"]
+        get = lambda k: z[f"{name}_{k}"]
+        rows = lambda n: np.concatenate([[0], np.cumsum(get(n), dtype=np.int64)])
+        self._uni, self._uni_b = chance[get("uni_q")], backoff[get("uni_b")]
+        self._bi_at, self._bi_word = rows("bi_n"), np.cumsum(get("bi_step"), dtype=np.uint16)
+        self._bi, self._bi_b = get("bi_q"), get("bi_b")
+        self._tri_at, self._tri_word = rows("tri_n"), np.cumsum(get("tri_step"), dtype=np.uint16)
+        self._tri = get("tri_q")
+        self._chance, self._backoff = chance, backoff
 
-    @lru_cache(maxsize=512)
-    def weights(self, before: int, last: int) -> tuple[np.ndarray, np.ndarray]:
-        """(a weight for every word, their sums by bucket) after the words before and last; -1: not known."""
+    @lru_cache(maxsize=128)
+    def weights(self, before: int, last: int) -> tuple[np.ndarray, int]:
+        """(a weight for every word, their sum) after the words before and last; -1: not known."""
         w = self._uni
         if last >= 0:
             a, b = self._bi_at[last], self._bi_at[last + 1]
             w = w * self._uni_b[last] >> 16
-            w[self._bi_word[a:b]] = self._bi[a:b]
+            w[self._bi_word[a:b]] = self._chance[self._bi[a:b]]
             if before >= 0:
                 a, b = self._bi_at[before], self._bi_at[before + 1]
                 k = a + int(np.searchsorted(self._bi_word[a:b], last))
                 if k < b and self._bi_word[k] == last:
                     a, b = self._tri_at[k], self._tri_at[k + 1]
-                    w = w * self._bi_b[k] >> 16
-                    w[self._tri_word[a:b]] = self._tri[a:b]
+                    w = w * self._backoff[self._bi_b[k]] >> 16
+                    w[self._tri_word[a:b]] = self._chance[self._tri[a:b]]
         w = np.maximum(w, 1)
+        return w, int(w.sum())
+
+
+class WordTables:
+    """The word predictor, in integers only, so both ends agree to the last bit.
+
+    A word's number is its place in vocab_list. The first n_vocab are the predictor's; the list of rarer words starts at
+    first_rare. lean: how far to believe the books' table rather than the talks', of 1 << 16."""
+
+    def __init__(self, path: str = WORD_TABLES_PATH):
+        with np.load(path) as z:
+            words = lambda k: z[k].tobytes().decode("utf-8").split("\n")
+            known, rare = words("vocab_utf8"), words("rare_utf8")
+            self._books, self._talks = _Trigrams(z, "books"), _Trigrams(z, "talks")
+            self._rare_w = z["chance"][z["rare_q"]]
+            self._rare_sound = z["rare_sound"].astype(np.uint32) @ np.array([1, 1 << 8, 1 << 16], np.uint32)
+        self.n_vocab: int = len(known)
+        self.start: int = self.n_vocab                  # stands before the first word
+        self.first_rare: int = self.n_vocab + 1
+        self.vocab_list: list[str] = known + [""] + rare
+        self.vocab: dict[str, int] = {w: i for i, w in enumerate(self.vocab_list) if w}
+        self._starts = np.arange(0, self.n_vocab, _BUCKET)
+        self._rare_sums = np.add.reduceat(self._rare_w, np.arange(0, len(rare), _BUCKET))
+        self._by_sound = np.argsort(self._rare_sound, kind="stable")
+
+    def _known(self, wid: int) -> int:
+        return wid if wid <= self.n_vocab else -1
+
+    @lru_cache(maxsize=128)
+    def weights(self, before: int, last: int, lean: int = _EVEN) -> tuple[np.ndarray, np.ndarray]:
+        """(a weight for every word, their sums by bucket) after the words before and last; -1: not known."""
+        before, last = self._known(before), self._known(last)
+        (a, na), (b, nb) = self._books.weights(before, last), self._talks.weights(before, last)
+        fa = ((lean + (1 << 10)) >> 11) + 1             # in 33 steps of nearly equal size, so that tables can be kept
+        w = np.maximum(a * (fa * nb >> 24) + b * ((34 - fa) * na >> 24) >> 8, 1)
         return w, np.add.reduceat(w, self._starts)
 
-    def bits(self, before: int, last: int, wid: int) -> float:
+    def learn(self, before: int, last: int, wid: int, lean: int) -> int:
+        """The lean after a word: by how likely each table had held it, and a little back to the middle."""
+        if not 0 <= wid < self.n_vocab:
+            return lean
+        before, last = self._known(before), self._known(last)
+        (a, na), (b, nb) = self._books.weights(before, last), self._talks.weights(before, last)
+        pa, pb = lean * int(a[wid]) * nb, ((1 << 16) - lean) * int(b[wid]) * na
+        return (31 * (pa << 16) // (pa + pb) + _EVEN) >> 5
+
+    def bits(self, before: int, last: int, wid: int, lean: int = _EVEN) -> float:
         """About what a word costs."""
-        w, sums = self.weights(before, last)
+        if wid >= self.first_rare:
+            k = wid - self.first_rare
+            return math.log2(TOTAL / _ESCAPE * TOTAL / (TOTAL - _SPELLED) * int(self._rare_sums.sum()) / int(self._rare_w[k]))
+        w, sums = self.weights(before, last, lean)
         return math.log2(int(sums.sum()) / int(w[wid]))
 
     @staticmethod
@@ -124,10 +170,32 @@ class WordTables:
         return np.cumsum(freq) - freq, freq
 
     @lru_cache(maxsize=4096)
-    def table(self, before: int, last: int, bucket: int = -1) -> tuple[np.ndarray, np.ndarray]:
+    def table(self, before: int, last: int, bucket: int = -1, lean: int = _EVEN) -> tuple[np.ndarray, np.ndarray]:
         """The coder's table for the bucket, or with one given, for the words in it."""
-        w, sums = self.weights(before, last)
+        w, sums = self.weights(before, last, lean)
         return self._shares(sums if bucket < 0 else w[bucket * _BUCKET:(bucket + 1) * _BUCKET])
+
+    @lru_cache(maxsize=1024)
+    def rare_table(self, bucket: int = -1) -> tuple[np.ndarray, np.ndarray]:
+        """The same for the list of rarer words."""
+        return self._shares(self._rare_sums if bucket < 0 else self._rare_w[bucket * _BUCKET:(bucket + 1) * _BUCKET])
+
+    @lru_cache(maxsize=4096)
+    def rare_words(self, sound: tuple[str, ...]) -> list[str]:
+        """The rarer words that sound like this, commonest first."""
+        h = sound_hash(sound)
+        a, b = (np.searchsorted(self._rare_sound, h, side, sorter=self._by_sound) for side in ("left", "right"))
+        words = [self.vocab_list[self.first_rare + int(k)] for k in self._by_sound[a:b]]
+        return [w for w in words if sound_of(w) == sound]
+
+
+def sound_hash(sound: Sequence[str]) -> int:
+    return zlib.crc32(" ".join(sound).encode()) & 0xFFFFFF
+
+
+def sound_of(word: str) -> tuple[str, ...]:
+    """The phones it is known by here, whatever espeak-ng makes of it."""
+    return tuple(S.fold(S.to_phones(_spell_fallback(word))))
 
 
 @lru_cache(maxsize=1)
@@ -238,8 +306,8 @@ def _reverse_phone_map() -> dict[tuple[str, ...], list[tuple[str, ...]]]:
     """Folded phone tuple -> the words that sound like it, commonest first."""
     wt = word_tables()
     rev: dict[tuple[str, ...], list[tuple[str, ...]]] = {}
-    for w in wt.vocab_list:
-        key = tuple(S.fold(S.to_phones(_spell_fallback(w))))
+    for w in wt.vocab_list[:wt.n_vocab]:
+        key = sound_of(w)
         if key and len(rev.setdefault(key, [])) < _SAME_SOUND:
             rev[key].append((w,))
     # Also map stts_frontend's JOIN_THE compounds ("in the", "of the", ...) to 2 vocab words
@@ -269,7 +337,11 @@ def _events_to_timed_words(events: Sequence[PhonemeEvent]) -> tuple[list[TimedWo
             chunks.append([])
     chunks = [c for c in chunks if c]
     rev = _reverse_phone_map()
-    said = [rev.get(tuple(S.fold(S.to_phones(tuple(e.ph_id for e in c)))), []) for c in chunks]
+    wt = word_tables()
+    said = []
+    for c in chunks:
+        sound = tuple(S.fold(S.to_phones(tuple(e.ph_id for e in c))))
+        said.append(rev.get(sound) or [(w,) for w in wt.rare_words(sound)[:_SAME_SOUND]])
 
     words: list[TimedWord] = []
     for ch, text in zip(chunks, _likeliest(said)):
@@ -345,6 +417,7 @@ class WordCodec:
         anchor_interval_ms: int | None = 650,
         anchor_grid_ms: int = 30,
         espeak: bool = True,
+        lm=None,
     ):
         if packet_bytes is not None and packet_bytes < 8:
             raise ValueError("WordCodec packets need at least 8 bytes")
@@ -354,6 +427,7 @@ class WordCodec:
         self.anchor_interval_ms = anchor_interval_ms
         self.anchor_grid_ms = anchor_grid_ms
         self.espeak = espeak
+        self.lm = lm
         self._wt = word_tables()
         self._pt = phoneme_tables()
 
@@ -427,23 +501,34 @@ class WordCodec:
             oov_cache.append(tup)
         return tup
 
-    def _code_word_id(self, io: _Out, before: int, last: int, wid: int | None = None) -> int:
+    def _code_word_id(self, io: _Out, before: int, last: int, lean: int, wid: int | None = None) -> int:
         """Encode or decode a word's number, or -1 for one spelled in phonemes."""
-        if io.flag(_ESCAPE, None if wid is None else wid < 0):
-            return -1
         wt = self._wt
-        k = io.index(*wt.table(before, last), None if wid is None else wid // _BUCKET)
-        return k * _BUCKET + io.index(*wt.table(before, last, k), None if wid is None else wid % _BUCKET)
+        first, table = 0, lambda *k: wt.table(before, last, *(k or (-1,)), lean)
+        if io.flag(_ESCAPE, None if wid is None else not 0 <= wid < wt.n_vocab):
+            if io.flag(_SPELLED, None if wid is None else wid < 0):
+                return -1
+            first, table = wt.first_rare, wt.rare_table
+        at = None if wid is None else wid - first
+        k = io.index(*table(), None if at is None else at // _BUCKET)
+        return first + k * _BUCKET + io.index(*table(k), None if at is None else at % _BUCKET)
 
     def _first(self) -> tuple[int, int]:
         """The two words before the first: a packet by itself may begin anywhere in a sentence."""
         return -1, self._wt.start if self.packet_bytes is None else -1
 
     # -------------------------------------------------------------- unit preparation
-    def _prepare_units(self, words: Sequence[TimedWord]) -> list[tuple[int, tuple[int, ...], int, int]]:
-        """TimedWord[] -> [(wid_or_-1, esc_ph_ids, start_ms, end_ms)]."""
+    def _prepare_units(self, words: Sequence[TimedWord]) -> list[tuple[int | str, tuple[int, ...], int, int]]:
+        """TimedWord[] -> [(wid_or_-1, esc_ph_ids, start_ms, end_ms)], or [(text, (), start_ms, end_ms)] for lm."""
+        if self.lm is not None:
+            lm_units: list[tuple[int | str, tuple[int, ...], int, int]] = []
+            for tw in words:
+                text = re.sub(r"[^a-z']+", "", tw.text.strip().lower()).strip("'")
+                if text:
+                    lm_units.append((text, (), tw.start_ms, tw.end_ms))
+            return lm_units
         wt = self._wt
-        units: list[tuple[int, tuple[int, ...], int, int]] = []
+        units: list[tuple[int | str, tuple[int, ...], int, int]] = []
         for tw in words:
             text = tw.text.strip().lower()
             if not text:
@@ -469,8 +554,59 @@ class WordCodec:
         return -m if neg else m
 
     # -------------------------------------------------------------- core stream/packet write & read
-    def _write_units(self, units: Sequence[tuple[int, tuple[int, ...], int, int]],
+    def _write_units_lm(self, units: Sequence[tuple[int | str, tuple[int, ...], int, int]],
+                        end_ms: int) -> list[int]:
+        io = _Out()
+        g = self.anchor_grid_ms
+        io.pick(*_VALID)
+        first_ms = units[0][2] if units else 0
+        first_grid = (first_ms + g // 2) // g
+        if self.packet_bytes is not None:
+            wrap = _WRAP_MS // g
+            io.bits((wrap - 1).bit_length(), first_grid % wrap)
+        else:
+            _golomb(io, first_grid, 0)
+
+        words = [str(u[0]) for u in units]
+        self.lm.encode_text(io, " ".join(words))
+
+        if self.packet_bytes is None:
+            cum_exp_ms = sum(_expected_word_ms(_spell_fallback(w)) for w in words)
+            pred_end = first_grid * g + cum_exp_ms
+            delta_end = int(round((end_ms - pred_end) / g))
+            self._code_anchor_delta(io, delta_end)
+        return io.c.finish()
+
+    def _read_units_lm(self, data: bytes):
+        io = _In(data)
+        g = self.anchor_grid_ms
+        if io.c.target() < _VALID[0]:
+            raise CorruptPayload("no packet here")
+        io.pick(*_VALID)
+
+        if self.packet_bytes is not None:
+            wrap = _WRAP_MS // g
+            first_grid = io.bits((wrap - 1).bit_length()) % wrap
+        else:
+            first_grid = _golomb(io, None, 0)
+
+        text = self.lm.decode_text(io)
+        words = [[w, None, None] for w in text.split() if w]
+
+        end_rel = None
+        if self.packet_bytes is None:
+            cum_exp_ms = sum(_expected_word_ms(_spell_fallback(w[0])) for w in words)
+            delta_end = self._code_anchor_delta(io)
+            end_rel = max(20, cum_exp_ms + delta_end * g)
+
+        if io.c.overrun:
+            raise CorruptPayload("payload overrun")
+        return first_grid, end_rel, words
+
+    def _write_units(self, units: Sequence[tuple[int | str, tuple[int, ...], int, int]],
                      end_ms: int) -> list[int]:
+        if self.lm is not None:
+            return self._write_units_lm(units, end_ms)
         io = _Out()
         g = self.anchor_grid_ms
         wt = self._wt
@@ -485,6 +621,7 @@ class WordCodec:
             _golomb(io, first_grid, 0)
 
         before, last = self._first()
+        lean = _EVEN
         oov_cache: list[tuple[int, ...]] = []
         last_anchor_ms = first_grid * g
         cum_exp_ms = 0
@@ -509,7 +646,8 @@ class WordCodec:
                 cum_exp_ms += flush_pending_dur()
 
             self._more_tok(io, True)
-            self._code_word_id(io, before, last, wid)
+            self._code_word_id(io, before, last, lean, wid)
+            lean = wt.learn(before, last, wid, lean)
             if wid < 0:
                 self._code_escape_phones(io, oov_cache, esc_ph)
                 pending_ph = esc_ph
@@ -541,6 +679,8 @@ class WordCodec:
         return io.c.finish()
 
     def _read_units(self, data: bytes):
+        if self.lm is not None:
+            return self._read_units_lm(data)
         io = _In(data)
         g = self.anchor_grid_ms
         wt = self._wt
@@ -556,6 +696,7 @@ class WordCodec:
             first_grid = _golomb(io, None, 0)
 
         before, last = self._first()
+        lean = _EVEN
         oov_cache: list[tuple[int, ...]] = []
         last_anchor_ms = 0      # relative to first_grid * g
         cum_exp_ms = 0
@@ -569,7 +710,8 @@ class WordCodec:
             n_toks += 1
             if n_toks > max_toks or io.c.overrun:
                 raise CorruptPayload("too many tokens or overrun")
-            wid = self._code_word_id(io, before, last)
+            wid = self._code_word_id(io, before, last, lean)
+            lean = wt.learn(before, last, wid, lean)
             text, ph = (wt.vocab_list[wid], None) if wid >= 0 else (None, self._code_escape_phones(io, oov_cache))
             if words:
                 cum_exp_ms += _expected_word_ms(self._word_schedule_phones(words[-1]))

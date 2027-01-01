@@ -112,11 +112,10 @@ class WmReceiver:
         return slots
 
     def reread_hiss(self, sent: np.ndarray) -> list[HissSlotRx]:
-        """The last recording's hiss once more, after C2 decoded some of it. sent [slots, 120]: -1 or 1 where the bit that was
-        sent is known by now, 0 elsewhere. The known bits show how the channel moved far more closely than the known cells
-        alone, so the others read better. Call it again when more is known."""
-        guess = np.tanh(self.last_hiss["soft"] / 2)
-        L = self._reader.reread(np.where(sent != 0, sent, guess))
+        """The last recording's hiss once more, now that C2 knows more of what was sent. sent [slots, 120]: what each bit is
+        expected to be, from -1 to 1, by anything but its own cell: 1 or -1 in decoded blocks, 0 for no idea. The bits
+        show how the channel moved far more closely than the known cells alone, so all of them read better."""
+        L = self._reader.reread(sent)
         self.last_hiss = dict(self.last_hiss, soft=L)
         q = np.clip(np.round(L * HISS_LLR_PER_NAT), -127, 127).astype(int)
         self._hiss_slots = [replace(s, llr=tuple(v)) for s, v in zip(self._hiss_slots, q.tolist())]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 
 import numpy as np
 import pytest
@@ -145,6 +146,28 @@ def test_only_a_whole_message_is_spoken():
         assert got.events == [] and np.array_equal(got.pcm, pcm)
 
 
+@pytest.mark.parametrize("snr", [0.0, 18.0])
+def test_another_voice_speaks_every_whole_message(snr):
+    """At any level. It gets the audio, the phonemes with rough times, and the tuning error; and nothing when a packet is lost."""
+    pcm, events = dict(C7.load_corpus())[CLIP], reference_events()[CLIP]
+    sent = Transmitter(cfg=PipelineConfig(block_sizes=(16,))).send(pcm, events=events)
+    pcm = np.asarray(HfSsbChannel().apply(pcm, ChannelConfig(snr_db=snr, seed=5)), np.float32)
+    cues = WmReceiver().demodulate(pcm)[1]
+    asked = []
+
+    class Voice:
+        def speak(self, pcm, events, df_hz):
+            asked.append((len(pcm), len(events), df_hz))
+            return np.full(len(pcm), 0.5, np.float32)
+
+    rx = Receiver(voice=Voice())
+    got = rx.speak(_heard(pcm, cues, sent))
+    assert asked == [(len(pcm), len(got.events), 0.0)]
+    assert got.spoken and np.all(got.pcm == 0.5) and np.all(got.synth == 0.5)
+    got = rx.speak(_heard(pcm, cues, sent, (0,)))
+    assert len(asked) == 1 and np.array_equal(got.pcm, pcm)
+
+
 def test_a_strong_signal_stays_plain_and_a_weak_one_is_spoken_to_the_end():
     pcm, events = dict(C7.load_corpus())[CLIP], reference_events()[CLIP]
     sent = Transmitter().send(pcm, events=events)
@@ -155,28 +178,35 @@ def test_a_strong_signal_stays_plain_and_a_weak_one_is_spoken_to_the_end():
         assert np.array_equal(got.pcm, z) is not spoken
 
 
-def test_what_is_decoded_helps_to_read_the_rest():
-    """Told a third of the bits, C5 reads the others better through a fading channel."""
+def _read_twice(message: int, seed: int) -> tuple[float, float]:
+    """Bits of information in the soft values of the bits C5 wasn't told: read alone, and again when told a third."""
     pcm = dict(C7.load_corpus())[CLIP]
-    sent = Transmitter().send(pcm, events=reference_events()[CLIP])
+    # the receiver's business, so on the signal its limits were set with: a compressed voice leaves the second reading less
+    sent = Transmitter(cfg=PipelineConfig(prep=None)).send(pcm, events=[], packets=[random.Random(message).randbytes(48)])
     bits = 2.0 * np.array([s.bits for s in sent.hiss]) - 1
     z = HfSsbChannel().apply(sent.pcm, ChannelConfig(snr_db=6.0, filter_preset="ssb_crystal8", fading_profile="watterson_good",
-                                                     seed=3))
+                                                     seed=seed))
     c5 = WmReceiver()
     c5.demodulate_hiss(np.asarray(z, np.float32))
     n = min(len(bits), len(c5.last_hiss["soft"]))
     known = np.zeros(c5.last_hiss["soft"].shape)
     known[:n, ::3] = bits[:n, ::3]
 
-    def bits_of_information():
-        """In the soft values of the bits it wasn't told."""
+    def information():
         right = c5.last_hiss["soft"][:n] * bits[:n]
         return float(np.sum((1 - np.log2(1 + np.exp(-right)))[known[:n] == 0]))
 
-    before = bits_of_information()
+    before = information()
     slots = c5.reread_hiss(known)
-    assert before > 200 and bits_of_information() > 1.1 * before
     assert [s.slot_idx for s in slots] == list(range(len(known)))
+    return before, information()
+
+
+def test_what_is_decoded_helps_to_read_the_rest():
+    """Told a third of the bits, C5 reads the others better through a fading channel. By 4% on average and from -4 to +10%
+    in one recording, so over six, with messages of their own: what C1 makes of the words mustn't change this."""
+    before, after = np.sum([_read_twice(message, seed) for message in (1, 2) for seed in (3, 4, 5)], axis=0)
+    assert before > 2600 and after > 1.03 * before, (before, after)
 
 
 def test_one_stream_takes_fewer_packets():
@@ -210,6 +240,17 @@ def test_milestone(gate):
     assert g["status"] == "pass", f"{gate}: " + "; ".join(g["notes"])
 
 
+def test_the_synthesizer_alone(pcm, events):
+    """A strong signal is boosted by leaving it as it is; synth=True still gives the synthetic voice."""
+    z = HfSsbChannel().apply(transmit(pcm, events=events).marked,
+                             ChannelConfig(snr_db=15.0, filter_preset="ssb_crystal8", seed=4)).astype(np.float32)
+    rx = receive(z, synth=True)
+    assert rx.info["whole"] and not rx.info["spoken"]
+    assert np.array_equal(rx.boosted, z)
+    assert len(rx.synth) == len(z) and rx.synth.dtype == np.float32
+    assert np.std(rx.synth) > 0.01 and abs(np.corrcoef(rx.synth, z)[0, 1]) < 0.3
+
+
 def test_transmit_and_receive_with_a_late_start(pcm, events):
     """The two calls other programs use. The recording starts 0.7 s before the message."""
     tx = transmit(pcm, events=events)
@@ -225,3 +266,4 @@ def test_transmit_and_receive_with_a_late_start(pcm, events):
     said = min(e.start_ms for e in events if e.ph_id in S.PHONES)
     assert abs(first - 700 - said) < 150
     assert len(rx.boosted) == len(z) and rx.boosted.dtype == np.float32
+    assert (rx.synth is not None) == rx.info["spoken"]

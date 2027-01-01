@@ -375,6 +375,50 @@ def _soft(llr: np.ndarray, a: int, s: int, g: int, size: int, n: int, power: int
     return np.bincount(block * n + index, v, g * n)
 
 
+Place = tuple[int, int, int, int]       # start slot, span, blocks, block size
+
+
+def places(llr: np.ndarray, pattern_row: int | None, cfg: InterleaveConfig) -> list[tuple[float, Place]]:
+    """Where a group may be, by how well the places that repeat a coded bit agree: (coherence, place), the likeliest first."""
+    n = len(llr)
+    blind = pattern_row is None
+    cands: list[tuple[float, Place]] = []
+    for s, g in _pairs(n, cfg):
+        for a in range(0 if blind else (-int(pattern_row)) % STEP, n - s + 1, 1 if blind else STEP):
+            spread = {}                     # by code length: what the coherence comes to by chance, and how far it strays
+            for size in cfg.block_sizes:
+                c, bits = (a, s, g, size), cfg.coded(size)
+                one = _soft(llr, *c, bits)
+                if float(_info(one.reshape(g, -1)).max()) < cfg.min_probe_info:
+                    continue
+                if len(one) not in spread:
+                    two = _soft(llr, *c, bits, 2)
+                    spread[len(one)] = two.sum(), math.sqrt(max(2.0 * float(two @ two - _soft(llr, *c, bits, 4).sum()), 0.0))
+                mean, stray = spread[len(one)]
+                cands.append((float(one @ one - mean) / stray if stray > 0 else 0.0, c))
+    cands.sort(reverse=True)
+    return cands
+
+
+def by_repeats(llr: np.ndarray, pattern_row: int | None, cfg: InterleaveConfig = InterleaveConfig()) -> np.ndarray:
+    """[slots, 168], -1 to 1: what each bit is expected to be by the other places that hold the same coded bit, in the
+    likeliest groups. No block has to be decoded for it."""
+    llr = np.asarray(llr, float)
+    out = np.zeros(llr.shape)
+    taken = np.zeros(len(llr), bool)
+    for z, (a, s, g, size) in places(llr, pattern_row, cfg):
+        if z < cfg.medium_coherence_z:
+            break
+        if taken[a:a + s].any():
+            continue
+        taken[a:a + s] = True
+        bits = cfg.coded(size)
+        block, index = _layout(s, g, bits)
+        total = _soft(llr, a, s, g, size, bits)[block * bits + index] * (1.0 - 2.0 * _whitening(s, g, size))
+        out[a:a + s] = np.tanh((total.reshape(s, COLS) - llr[a:a + s]) / 2)
+    return out
+
+
 def decode(llr: np.ndarray, pattern_row: int | None,
            cfg: InterleaveConfig = InterleaveConfig()) -> list[Found]:
     """Decode interleaved groups from [slots, 168] LLRs in nats (positive favours 1).
@@ -389,32 +433,12 @@ def decode(llr: np.ndarray, pattern_row: int | None,
 
     blind = pattern_row is None
     first_thr = cfg.blind_first_threshold if blind else cfg.first_threshold
-    start_step = 1 if blind else STEP
-    start_off = 0 if blind else (-int(pattern_row)) % STEP
-
-    def soft_of(c: tuple[int, int, int, int], power: int = 1) -> np.ndarray:
-        return _soft(llr, *c, cfg.coded(c[3]), power)
-
-    cands: list[tuple[float, tuple[int, int, int, int]]] = []       # (coherence, (start, span, blocks, block size))
-    for s, g in _pairs(n, cfg):
-        for a in range(start_off, n - s + 1, start_step):
-            spread = {}                     # by code length: what the coherence comes to by chance, and how far it strays
-            for size in cfg.block_sizes:
-                one = soft_of((a, s, g, size))
-                if float(_info(one.reshape(g, -1)).max()) < cfg.min_probe_info:
-                    continue
-                if len(one) not in spread:
-                    two = soft_of((a, s, g, size), 2)
-                    spread[len(one)] = two.sum(), math.sqrt(max(2.0 * float(two @ two - soft_of((a, s, g, size), 4).sum()), 0.0))
-                mean, stray = spread[len(one)]
-                cands.append((float(one @ one - mean) / stray if stray > 0 else 0.0, (a, s, g, size)))
-    cands.sort(reverse=True)
 
     trials = cfg.blind_trials_per_12s if blind else cfg.max_trials_per_12s
     left = max(trials, round(trials * n / 375))
     covered = np.zeros(n, bool)
     found: list[Found] = []
-    later: list[tuple[tuple[int, int, int, int], dict[int, Tried]]] = []
+    later: list[tuple[Place, dict[int, Tried]]] = []
 
     def sure(tried: dict[int, Tried]) -> bool:
         m = [r[1] for r in tried.values() if r is not None]
@@ -424,7 +448,7 @@ def decode(llr: np.ndarray, pattern_row: int | None,
             return True
         return blind and sum(x >= cfg.first_threshold for x in m) > 1
 
-    def accept(c: tuple[int, int, int, int], soft: np.ndarray, tried: dict[int, Tried]) -> None:
+    def accept(c: Place, soft: np.ndarray, tried: dict[int, Tried]) -> None:
         a, s, g, size = c
         rest = [j for j in range(g) if j not in tried]
         if rest:
@@ -435,12 +459,12 @@ def decode(llr: np.ndarray, pattern_row: int | None,
             if res is not None and res[1] >= cfg.group_threshold:
                 found.append(Found(a, a + s, g, j, *res, size))
 
-    def probe(c: tuple[int, int, int, int], tried: dict[int, Tried], count: int) -> None:
+    def probe(c: Place, tried: dict[int, Tried], count: int) -> None:
         nonlocal left
         a, s, g, size = c
         if covered[a:a + s].any() or left <= 0:
             return
-        soft = soft_of(c).reshape(g, -1)
+        soft = _soft(llr, *c, cfg.coded(size)).reshape(g, -1)
         take = [int(b) for b in np.argsort(-_info(soft)) if int(b) not in tried][:min(count, left)]
         if not take:
             return
@@ -452,7 +476,7 @@ def decode(llr: np.ndarray, pattern_row: int | None,
         if len(tried) < g:
             later.append((c, tried))
 
-    for z, c in cands:
+    for z, c in places(llr, pattern_row, cfg):
         probe(c, {}, c[2] if z >= cfg.strong_coherence_z else 2 if z >= cfg.medium_coherence_z else 1)
     again, later = later, []
     for c, tried in again:
@@ -551,6 +575,22 @@ class InterleavedFec:
             sign = 2.0 * (coded[index] ^ _whitening(span, f.n_blocks, f.size)) - 1.0
             out[f.start_slot:f.end_slot] += np.where(block == f.order_in_group, sign, 0.0).reshape(-1, COLS)
         return out[:n_slots]
+
+    def expected_bits(
+        self,
+        slots: Sequence[HissSlotRx],
+        voiced: Sequence[WmSlotRx] = (),
+        pattern_row: int | None = None,
+    ) -> np.ndarray:
+        """[slots, 168], -1 to 1: what each slot of the grid was sent as, for C5 to follow the channel by. Sure in the blocks found last;
+        elsewhere what the repeats of each coded bit say."""
+        grid = self._grid(slots, voiced)
+        if grid is None:
+            return np.zeros((0, COLS))
+        llr, base = grid
+        sent = self.sent_bits(len(llr))
+        free = np.where((sent != 0).any(1)[:, None], 0.0, llr)
+        return np.where(sent != 0, sent, by_repeats(free, None if pattern_row is None else int(pattern_row) + base, self.cfg))
 
     def decode_again(
         self,

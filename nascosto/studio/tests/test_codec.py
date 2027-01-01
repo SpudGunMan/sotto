@@ -47,6 +47,7 @@ def fake_pipeline(monkeypatch):
         events: list
         cues: list
         info: dict = field(default_factory=dict)
+        synth: np.ndarray | None = None
 
     def transmit(pcm, sr=SR, *, frontend=None, events=None, cfg=None):
         calls["transmit"] = dict(sr=sr, frontend=frontend, events=events, cfg=cfg)
@@ -54,9 +55,10 @@ def fake_pipeline(monkeypatch):
         return Marked(np.asarray(pcm, np.float32) * 0.5, payload, list(events or []),
                       {"mode": cfg.carriers, "blocks": 1, "blocks_dropped": 2, "bit_rate": 9.5})
 
-    def receive(audio, sr=SR, *, cfg=None, starts_at_s=0.0):
-        calls["receive"] = dict(sr=sr, cfg=cfg, starts_at_s=starts_at_s)
-        return Boosted(np.asarray(audio, np.float32) * 2, [], [], [], {"blocks_ok": 0, "locked": False})
+    def receive(audio, sr=SR, *, cfg=None, starts_at_s=0.0, synth=False, voice=None):
+        calls["receive"] = dict(sr=sr, cfg=cfg, starts_at_s=starts_at_s, voice=voice)
+        return Boosted(np.asarray(audio, np.float32) * 2, [], [], [], {"blocks_ok": 0, "locked": False},
+                       np.asarray(audio, np.float32) * 3 if synth else None)
 
     mod.PipelineConfig = PipelineConfig
     mod.transmit = transmit
@@ -87,6 +89,31 @@ def test_pipeline_adapter(fake_pipeline):
     d = c.decode(speechlike(), starts_at_s=1.25)
     assert fake_pipeline["receive"]["starts_at_s"] == 1.25
     assert d.boosted is not None and d.info["blocks_ok"] == 0
+    assert np.allclose(d.synth, speechlike() * 3)
+
+
+def test_compression_can_be_switched_off():
+    assert K.make_codec(CodecSettings(kind="auto", text="hello")).cfg.prep is not None
+    assert K.make_codec(CodecSettings(kind="auto", text="hello", prep=False)).cfg.prep is None
+
+
+def test_neural_voice_speaks_once_it_is_here(fake_pipeline, monkeypatch):
+    from nascosto import c6_neural
+    from nascosto.studio import voice as V
+    cs = CodecSettings(kind="auto", text="hello")
+    c = K.make_codec(cs)
+    assert c.voice() is None and c.decode(speechlike()).info["voice"] == "synthesizer"
+    assert fake_pipeline["receive"].get("voice") is None
+
+    monkeypatch.setattr(V, "ready", lambda: True)
+    monkeypatch.setattr(V, "voice_dir", lambda: "/voice")
+    monkeypatch.setattr(c6_neural, "NeuralVoice", lambda folder: ["loaded", folder])
+    c = K.make_codec(cs)
+    assert c.decode(speechlike()).info["voice"] == "neural"
+    first = fake_pipeline["receive"]["voice"]
+    c.decode(speechlike())
+    assert first == ["loaded", "/voice"] and fake_pipeline["receive"]["voice"] is first      # loaded once
+    assert K.make_codec(CodecSettings(kind="auto", text="hello", neural=False)).voice() is None
 
 
 def test_auto_takes_standin_for_the_pattern(fake_pipeline):
